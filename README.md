@@ -6,7 +6,7 @@ says. No cairo, GLib or GTK: paths are rasterized with z2d. GPL-2.0-or-later.
 Started as a copy of [dkde](https://github.com/BearzRobotics/dkde)'s PDF renderer. Needs Zig 0.17.1.
 
 ```sh
-zig fetch --save=pdfrender https://github.com/BearzRobotics/pdfrender-zig/releases/download/v0.1.0/pdfrender-0.1.0.tar.gz
+zig fetch --save=pdfrender https://github.com/BearzRobotics/pdfrender-zig/releases/download/v0.1.1/pdfrender-0.1.1.tar.gz
 ```
 
 A program that also imports pdf-zig itself should pin the same pdf-zig release as
@@ -66,7 +66,7 @@ read here). Liberation Sans, Serif and Mono are the usual choice on Linux.
 * Draw on one thread at a time: one image fallback uses a C global (`stbi_jpeg_raw_cmyk`), and
   a `Document` is not locked.
 * JPEG 2000 and JBIG2 images use the system's OpenJPEG and jbig2dec, loaded with `dlopen` at
-  the first such image (before that point a sandbox must allow it, or preload them). Without
+  the first such image; a sandboxed child calls `render.preloadCodecs()` before it locks itself in. Without
   them the image is a pale box.
 * No memory or CPU limit is set here. A hostile file can ask for a lot: limit the child.
 

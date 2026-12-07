@@ -22,6 +22,9 @@ const type1 = @import("type1.zig");
 const codecs = @import("codecs.zig");
 const imgcodec = @import("imgcodec");
 pub const Diag = @import("diag.zig").Diag;
+/// Loads the system's JPEG 2000 and JBIG2 libraries now: for a program that is
+/// about to forbid itself to open files.
+pub const preloadCodecs = @import("codecs.zig").preload;
 
 const display = pdf.display;
 
