@@ -15,8 +15,9 @@
 //! sans or fixed face: a book's own fonts are not used), no kerning, shaping or
 //! hyphenation, and table cells are only spaced apart. SVG pictures show their description.
 //!
-//! Pictures are decoded in this process (zigimg's in a child of it, stb_image's
-//! not): draw hostile books in a process you can afford to lose.
+//! Pictures are decoded as their page is drawn, in this process (zigimg's in a
+//! child of it except on Windows, stb_image's not): draw hostile books in a
+//! process you can afford to lose.
 
 const std = @import("std");
 const ebook = @import("ebook");
@@ -47,12 +48,18 @@ pub const Options = struct {
     link: [3]f64 = .{ 0.05, 0.27, 0.68 },
     /// Off for dark or tinted pages, where the book's colours could vanish.
     book_colors: bool = true,
+    /// Pixels the screen has for each unit of the page: pictures are kept no
+    /// sharper than that needs.
+    pixel_scale: f64 = 2,
 };
 
 pub const Rect = struct { x: f64, y: f64, w: f64, h: f64 };
 
-/// Pictures of one document kept decoded, together.
+/// A larger picture is not decoded.
 const max_picture_pixels = 48 * 1000 * 1000;
+/// Decoded pictures kept for drawing again, together; the page being drawn may
+/// need more.
+const max_kept_pixels = 8 * 1000 * 1000;
 /// A stretch measured and drawn in one call.
 const max_piece = 240;
 
@@ -61,7 +68,11 @@ const Face = struct { mono: bool, sans: bool, bold: bool, italic: bool, size: f6
 /// A stretch of text on a line.
 const Piece = struct { x: f64, w: f64, start: u32, end: u32, block: u32, run: u32 };
 
-const Picture = struct { pixels: []u32, w: u32, h: u32 };
+/// A picture's own size, from its header.
+const Size = struct { w: u32, h: u32 };
+
+/// A decoded picture, kept for drawing again.
+const Kept = struct { resource: u32, pixels: []u32, w: u32, h: u32 };
 
 const Item = struct {
     y: f64,
@@ -72,7 +83,7 @@ const Item = struct {
         line: struct { first: u32, count: u32, baseline: f64, end: u32 },
         /// A list item's bullet or number, ending at `x`.
         marker: struct { x: f64, baseline: f64, face: Face, ordinal: ?u32 },
-        picture: struct { x: f64, w: f64, picture: Picture },
+        picture: struct { x: f64, w: f64, resource: u32, alt: []const u8 },
         /// Words that are not part of the text: a missing picture's description.
         note: struct { x: f64, baseline: f64, face: Face, text: []const u8 },
         rule: struct { x: f64, w: f64 },
@@ -89,8 +100,16 @@ pub const Layout = struct {
     items: []const Item,
     pieces: []const Piece,
     pages: []const Page,
+    gpa: std.mem.Allocator,
+    /// Borrowed, for the pictures.
+    book: ?*ebook.Publication,
+    kept: std.ArrayList(Kept) = .empty,
+    /// Pictures that had a size but could not be decoded, so far.
+    failed_pictures: usize = 0,
 
     pub fn deinit(l: *Layout) void {
+        for (l.kept.items) |k| l.gpa.free(k.pixels);
+        l.kept.deinit(l.gpa);
         l.arena.deinit();
         l.* = undefined;
     }
@@ -120,8 +139,9 @@ pub const Layout = struct {
         return l.items[p.first..][0..p.count];
     }
 
-    /// Draws a page's contents. The background is the caller's to paint.
-    pub fn draw(l: *const Layout, cr: *cairo.Context, page: usize) void {
+    /// Draws a page's contents. The background is the caller's to paint. A
+    /// page's pictures are decoded here, so one thread at a time per layout.
+    pub fn draw(l: *Layout, cr: *cairo.Context, page: usize) void {
         for (l.itemsOf(page)) |item| switch (item.what) {
             .line => |line| for (l.pieces[line.first..][0..line.count], 0..) |piece, i| {
                 const run = l.blocks.blocks[piece.block].runs[piece.run];
@@ -159,20 +179,68 @@ pub const Layout = struct {
                 cr.fill();
             },
             .picture => |p| {
-                const surface = cairo.Surface.imageCreateForData(@ptrCast(p.picture.pixels.ptr), .argb32, @intCast(p.picture.w), @intCast(p.picture.h), @intCast(p.picture.w * 4));
+                const kept = l.pixelsOf(p.resource, p.w, item.h) orelse {
+                    l.failed_pictures += 1;
+                    const color = l.options.text;
+                    cr.setSourceRgba(color[0], color[1], color[2], 0.6);
+                    const face: Face = .{ .mono = false, .sans = l.options.family == .sans, .bold = false, .italic = true, .size = l.options.font_size };
+                    showAt(cr, face, if (p.alt.len > 0) p.alt else "[picture]", p.x, item.y + face.size);
+                    continue;
+                };
+                const surface = cairo.Surface.imageCreateForData(@ptrCast(kept.pixels.ptr), .argb32, @intCast(kept.w), @intCast(kept.h), @intCast(kept.w * 4));
                 defer surface.destroy();
                 surface.markDirty();
                 cr.save();
                 defer cr.restore();
                 cr.translate(p.x, item.y);
-                cr.scale(p.w / @as(f64, @floatFromInt(p.picture.w)), item.h / @as(f64, @floatFromInt(p.picture.h)));
+                cr.scale(p.w / @as(f64, @floatFromInt(kept.w)), item.h / @as(f64, @floatFromInt(kept.h)));
                 cr.setSourceSurface(surface, 0, 0);
                 cr.getSource().setFilter(.good);
                 cr.getSource().setExtend(.pad);
-                cr.rectangle(0, 0, @floatFromInt(p.picture.w), @floatFromInt(p.picture.h));
+                cr.rectangle(0, 0, @floatFromInt(kept.w), @floatFromInt(kept.h));
                 cr.fill();
             },
         };
+    }
+
+    /// The picture decoded, no larger than a `w` by `h` box on screen needs.
+    fn pixelsOf(l: *Layout, resource: u32, w: f64, h: f64) ?Kept {
+        for (l.kept.items) |k| if (k.resource == resource) return k;
+        const book = l.book orelse return null;
+        const bytes = book.read(l.gpa, resource, null) catch return null;
+        defer l.gpa.free(bytes);
+        const size = imageSize(bytes) orelse return null;
+        if (@as(u64, size.w) * size.h > max_picture_pixels) return null;
+        const image = decodeImage(l.gpa, bytes) orelse return null;
+        defer image.deinit(l.gpa);
+        if (image.width == 0 or image.height == 0) return null;
+        const full = imgcodec.toCairoArgb(l.gpa, image) catch return null;
+        const wanted_w = @max(1, w * l.options.pixel_scale);
+        const wanted_h = @max(1, h * l.options.pixel_scale);
+        const ratio = @min(@as(f64, @floatFromInt(image.width)) / wanted_w, @as(f64, @floatFromInt(image.height)) / wanted_h);
+        const factor: usize = if (ratio >= 2) @intFromFloat(@min(ratio, 64)) else 1;
+        var kept: Kept = .{ .resource = resource, .pixels = full, .w = @intCast(image.width), .h = @intCast(image.height) };
+        if (factor > 1) {
+            kept.w = @intCast(@max(1, image.width / factor));
+            kept.h = @intCast(@max(1, image.height / factor));
+            kept.pixels = shrink(l.gpa, full, image.width, image.height, kept.w, kept.h) orelse {
+                l.gpa.free(full);
+                return null;
+            };
+            l.gpa.free(full);
+        }
+        var total: usize = kept.pixels.len;
+        for (l.kept.items) |k| total += k.pixels.len;
+        while (total > max_kept_pixels and l.kept.items.len > 0) {
+            const old = l.kept.orderedRemove(0);
+            total -= old.pixels.len;
+            l.gpa.free(old.pixels);
+        }
+        l.kept.append(l.gpa, kept) catch {
+            l.gpa.free(kept.pixels);
+            return null;
+        };
+        return kept;
     }
 
     fn colorOf(l: *const Layout, run: Run) [3]f64 {
@@ -258,6 +326,13 @@ pub const Layout = struct {
 
 // ---- measuring and drawing text ----------------------------------------------
 
+/// The longest start of `text` of at most `most` bytes that ends a character.
+fn charBoundary(text: []const u8, most: usize) usize {
+    var n = @min(text.len, most);
+    while (n < text.len and n > 0 and text[n] & 0xc0 == 0x80) n -= 1;
+    return n;
+}
+
 fn faceOf(options: Options, run: Run) Face {
     var buf: [128]u8 = undefined;
     const family = std.ascii.lowerString(&buf, run.font_family[0..@min(run.font_family.len, buf.len)]);
@@ -316,6 +391,78 @@ fn showAt(cr: *cairo.Context, face: Face, text: []const u8, x: f64, baseline: f6
     cr.newPath();
 }
 
+// ---- pictures -----------------------------------------------------------------
+
+/// Width and height from a PNG, JPEG, GIF or BMP header.
+fn imageSize(b: []const u8) ?Size {
+    const size: Size = size: {
+        if (b.len >= 24 and std.mem.startsWith(u8, b, "\x89PNG\r\n\x1a\n")) {
+            break :size .{ .w = std.mem.readInt(u32, b[16..20], .big), .h = std.mem.readInt(u32, b[20..24], .big) };
+        }
+        if (b.len >= 10 and std.mem.startsWith(u8, b, "GIF8")) {
+            break :size .{ .w = std.mem.readInt(u16, b[6..8], .little), .h = std.mem.readInt(u16, b[8..10], .little) };
+        }
+        if (b.len >= 26 and std.mem.startsWith(u8, b, "BM")) {
+            break :size .{ .w = @abs(std.mem.readInt(i32, b[18..22], .little)), .h = @abs(std.mem.readInt(i32, b[22..26], .little)) };
+        }
+        if (!std.mem.startsWith(u8, b, "\xff\xd8")) return null;
+        var i: usize = 2;
+        while (i + 9 <= b.len) {
+            if (b[i] != 0xff) return null;
+            const marker = b[i + 1];
+            if (marker == 0xff) {
+                i += 1;
+            } else if (marker >= 0xc0 and marker <= 0xcf and marker != 0xc4 and marker != 0xc8 and marker != 0xcc) {
+                break :size .{ .w = std.mem.readInt(u16, b[i + 7 ..][0..2], .big), .h = std.mem.readInt(u16, b[i + 5 ..][0..2], .big) };
+            } else if (marker == 0x01 or (marker >= 0xd0 and marker <= 0xd8)) {
+                i += 2;
+            } else {
+                i += 2 + @as(usize, std.mem.readInt(u16, b[i + 2 ..][0..2], .big));
+            }
+        }
+        return null;
+    };
+    return if (size.w == 0 or size.h == 0) null else size;
+}
+
+/// zigimg's formats; progressive and CMYK JPEG, which it refuses, by
+/// stb_image. The caller has checked the size the header claims.
+fn decodeImage(gpa: std.mem.Allocator, bytes: []const u8) ?imgcodec.Decoded {
+    const jpeg = std.mem.startsWith(u8, bytes, "\xff\xd8\xff");
+    // On Windows zigimg cannot be run apart, and stb_image returns an error
+    // where zigimg can panic on a damaged JPEG.
+    if (!jpeg or @import("builtin").os.tag != .windows) {
+        if (imgcodec.decode(gpa, bytes)) |image| return image else |_| {}
+    }
+    if (!jpeg) return null;
+    const len = std.math.cast(c_int, bytes.len) orelse return null;
+    var w: c_int = 0;
+    var h: c_int = 0;
+    var n: c_int = 0;
+    const raw = stb.stbi_load_from_memory(bytes.ptr, len, &w, &h, &n, 4) orelse return null;
+    defer stb.stbi_image_free(raw);
+    const size = @as(usize, @intCast(w)) * @as(usize, @intCast(h)) * 4;
+    return .{ .width = @intCast(w), .height = @intCast(h), .rgba = gpa.dupe(u8, raw[0..size]) catch return null };
+}
+
+/// Each pixel of the result is the average of the square of `from` it covers.
+fn shrink(gpa: std.mem.Allocator, from: []const u32, fw: usize, fh: usize, w: usize, h: usize) ?[]u32 {
+    const out = gpa.alloc(u32, w * h) catch return null;
+    for (0..h) |y| for (0..w) |x| {
+        var sum: [4]u64 = @splat(0);
+        var n: u64 = 0;
+        for (y * fh / h..(y + 1) * fh / h) |sy| for (x * fw / w..(x + 1) * fw / w) |sx| {
+            const px = from[sy * fw + sx];
+            inline for (0..4) |i| sum[i] += (px >> (i * 8)) & 255;
+            n += 1;
+        };
+        var px: u32 = 0;
+        inline for (0..4) |i| px |= @as(u32, @intCast(sum[i] / @max(1, n))) << (i * 8);
+        out[y * w + x] = px;
+    };
+    return out;
+}
+
 // ---- layout -------------------------------------------------------------------
 
 fn charLength(text: []const u8, at: u32, end: u32) u32 {
@@ -352,8 +499,7 @@ const Builder = struct {
     pieces: std.ArrayList(Piece) = .empty,
     pages: std.ArrayList(Page) = .empty,
     tokens: std.ArrayList(Token) = .empty,
-    pictures: std.AutoHashMapUnmanaged(u32, ?Picture) = .empty,
-    picture_pixels: u64 = 0,
+    sizes: std.AutoHashMapUnmanaged(u32, ?Size) = .empty,
     /// Where the next item goes.
     y: f64,
     page_first: u32 = 0,
@@ -627,53 +773,32 @@ const Builder = struct {
         }
     }
 
-    /// zigimg's formats; progressive and CMYK JPEG, which it refuses, by
-    /// stb_image. The caller has checked the size the header claims.
-    fn decodeImage(gpa: std.mem.Allocator, bytes: []const u8) ?imgcodec.Decoded {
-        if (imgcodec.decode(gpa, bytes)) |image| return image else |_| {}
-        if (!std.mem.startsWith(u8, bytes, "\xff\xd8\xff")) return null;
-        const len = std.math.cast(c_int, bytes.len) orelse return null;
-        var w: c_int = 0;
-        var h: c_int = 0;
-        var n: c_int = 0;
-        const raw = stb.stbi_load_from_memory(bytes.ptr, len, &w, &h, &n, 4) orelse return null;
-        defer stb.stbi_image_free(raw);
-        const size = @as(usize, @intCast(w)) * @as(usize, @intCast(h)) * 4;
-        return .{ .width = @intCast(w), .height = @intCast(h), .rgba = gpa.dupe(u8, raw[0..size]) catch return null };
-    }
-
-    fn picture(b: *Builder, resource: u32) Oom!?Picture {
-        if (b.pictures.get(resource)) |p| return p;
-        const found: ?Picture = decoded: {
-            const book = b.book orelse break :decoded null;
+    /// Only the header is read here: pictures are decoded when drawn.
+    fn sizeOf(b: *Builder, resource: u32) Oom!?Size {
+        if (b.sizes.get(resource)) |s| return s;
+        const found: ?Size = size: {
+            const book = b.book orelse break :size null;
             const bytes = book.read(b.gpa, resource, null) catch |e| switch (e) {
                 error.OutOfMemory => return error.OutOfMemory,
-                else => break :decoded null,
+                else => break :size null,
             };
             defer b.gpa.free(bytes);
-            const pixels = imgcodec.headerPixels(bytes) orelse break :decoded null;
-            if (pixels > max_picture_pixels - b.picture_pixels) break :decoded null;
-            const image = decodeImage(b.gpa, bytes) orelse break :decoded null;
-            defer image.deinit(b.gpa);
-            if (image.width == 0 or image.height == 0) break :decoded null;
-            const argb = imgcodec.toCairoArgb(b.a, image) catch break :decoded null;
-            b.picture_pixels += image.width * image.height;
-            break :decoded .{ .pixels = argb, .w = @intCast(image.width), .h = @intCast(image.height) };
+            const s = imageSize(bytes) orelse break :size null;
+            break :size if (@as(u64, s.w) * s.h > max_picture_pixels) null else s;
         };
-        try b.pictures.put(b.a, resource, found);
+        try b.sizes.put(b.a, resource, found);
         return found;
     }
 
     fn imageBlock(b: *Builder, block: Block) Oom!void {
         const image = block.image orelse return;
-        const found: ?Picture = if (image.resource) |r| try b.picture(r) else null;
+        const found: ?Size = if (image.resource) |r| try b.sizeOf(r) else null;
         const p = found orelse {
             if (image.alt.len == 0) return;
             const face: Face = .{ .mono = false, .sans = b.options.family == .sans, .bold = false, .italic = true, .size = b.options.font_size };
             const h = face.size * b.options.line_height;
             const top = try b.place(h);
-            var n = @min(image.alt.len, max_piece);
-            while (n < image.alt.len and n > 0 and image.alt[n] & 0xc0 == 0x80) n -= 1;
+            const n = charBoundary(image.alt, max_piece);
             try b.items.append(b.a, .{ .y = top, .h = h, .start = block.start, .what = .{ .note = .{
                 .x = b.options.margin,
                 .baseline = top + face.size,
@@ -703,7 +828,8 @@ const Builder = struct {
         try b.items.append(b.a, .{ .y = top, .h = h, .start = block.start, .what = .{ .picture = .{
             .x = b.options.margin + (b.contentWidth() - w) / 2,
             .w = w,
-            .picture = p,
+            .resource = image.resource.?,
+            .alt = try b.a.dupe(u8, image.alt[0..charBoundary(image.alt, max_piece)]),
         } } });
     }
 
@@ -740,7 +866,7 @@ const Builder = struct {
 
 /// Breaks a content document into pages. `cr` is used only to measure text; use
 /// one like the one that will draw. `book` supplies the pictures: without it
-/// their descriptions stand in. `blocks` must outlive the result.
+/// their descriptions stand in. `blocks` and `book` must outlive the result.
 pub fn layout(gpa: std.mem.Allocator, cr: *cairo.Context, book: ?*ebook.Publication, blocks: *const Blocks, options: Options) std.mem.Allocator.Error!Layout {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     errdefer arena.deinit();
@@ -756,7 +882,7 @@ pub fn layout(gpa: std.mem.Allocator, cr: *cairo.Context, book: ?*ebook.Publicat
     cr.save();
     defer cr.restore();
     try b.all();
-    return .{ .arena = arena, .blocks = blocks, .options = options, .items = b.items.items, .pieces = b.pieces.items, .pages = b.pages.items };
+    return .{ .arena = arena, .blocks = blocks, .options = options, .items = b.items.items, .pieces = b.pieces.items, .pages = b.pages.items, .gpa = gpa, .book = book };
 }
 
 // ---- tests --------------------------------------------------------------------
@@ -857,8 +983,34 @@ test "an empty document is one blank page, and a page too small still holds the 
 test "a progressive JPEG is decoded" {
     // 8x8, one red.
     const jpeg = "\xff\xd8\xff\xe0\x00\x10\x4a\x46\x49\x46\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xdb\x00\x43\x00\x02\x01\x01\x01\x01\x01\x02\x01\x01\x01\x02\x02\x02\x02\x02\x04\x03\x02\x02\x02\x02\x05\x04\x04\x03\x04\x06\x05\x06\x06\x06\x05\x06\x06\x06\x07\x09\x08\x06\x07\x09\x07\x06\x06\x08\x0b\x08\x09\x0a\x0a\x0a\x0a\x0a\x06\x08\x0b\x0c\x0b\x0a\x0c\x09\x0a\x0a\x0a\xff\xdb\x00\x43\x01\x02\x02\x02\x02\x02\x02\x05\x03\x03\x05\x0a\x07\x06\x07\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\xff\xc2\x00\x11\x08\x00\x08\x00\x08\x03\x01\x22\x00\x02\x11\x01\x03\x11\x01\xff\xc4\x00\x15\x00\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x07\xff\xc4\x00\x15\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x06\x08\xff\xda\x00\x0c\x03\x01\x00\x02\x10\x03\x10\x00\x00\x01\x90\x80\xb5\x57\xff\xc4\x00\x14\x10\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xda\x00\x08\x01\x01\x00\x01\x05\x02\x7f\xff\xc4\x00\x14\x11\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xda\x00\x08\x01\x03\x01\x01\x3f\x01\x7f\xff\xc4\x00\x14\x11\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xda\x00\x08\x01\x02\x01\x01\x3f\x01\x7f\xff\xc4\x00\x14\x10\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xda\x00\x08\x01\x01\x00\x06\x3f\x02\x7f\xff\xc4\x00\x14\x10\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xda\x00\x08\x01\x01\x00\x01\x3f\x21\x7f\xff\xda\x00\x0c\x03\x01\x00\x02\x00\x03\x00\x00\x00\x10\x03\xff\xc4\x00\x14\x11\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xda\x00\x08\x01\x03\x01\x01\x3f\x10\x7f\xff\xc4\x00\x14\x11\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xda\x00\x08\x01\x02\x01\x01\x3f\x10\x7f\xff\xc4\x00\x14\x10\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xda\x00\x08\x01\x01\x00\x01\x3f\x10\x7f\xff\xd9";
-    const image = Builder.decodeImage(testing.allocator, jpeg).?;
+    try testing.expectEqual(Size{ .w = 8, .h = 8 }, imageSize(jpeg).?);
+    const image = decodeImage(testing.allocator, jpeg).?;
     defer image.deinit(testing.allocator);
     try testing.expectEqual(@as(usize, 8), image.width);
     try testing.expect(image.rgba[0] > 190 and image.rgba[1] < 50);
+}
+
+test "a book's picture is sized at layout and decoded when drawn" {
+    // A one-chapter EPUB holding a 400x300 progressive JPEG, all red.
+    const epub = "\x50\x4b\x03\x04\x14\x00\x00\x00\x00\x00\x00\x00\x21\x00\x6f\x61\xab\x2c\x14\x00\x00\x00\x14\x00\x00\x00\x08\x00\x00\x00\x6d\x69\x6d\x65\x74\x79\x70\x65\x61\x70\x70\x6c\x69\x63\x61\x74\x69\x6f\x6e\x2f\x65\x70\x75\x62\x2b\x7a\x69\x70\x50\x4b\x03\x04\x14\x00\x00\x00\x08\x00\x00\x00\x21\x00\x4a\xcb\xd0\x80\x8a\x00\x00\x00\xd1\x00\x00\x00\x16\x00\x00\x00\x4d\x45\x54\x41\x2d\x49\x4e\x46\x2f\x63\x6f\x6e\x74\x61\x69\x6e\x65\x72\x2e\x78\x6d\x6c\x55\x8d\x41\x0e\xc2\x20\x10\x45\xaf\x42\x66\x6b\x5a\x74\x4b\x00\xcf\x32\xd2\xa9\x12\x61\x86\x00\x35\x7a\x7b\x89\x8b\xaa\xbb\x9f\xfc\x97\xf7\xec\xf9\x99\x93\x7a\x50\x6d\x51\xd8\xc1\x69\x3e\xc2\xd9\xdb\x20\xdc\x31\x32\xd5\xff\x47\x0d\x96\x9b\x83\xad\xb2\x11\x6c\xb1\x19\xc6\x4c\xcd\xf4\x60\xa4\x10\x2f\x12\xb6\x4c\xdc\xcd\x07\x33\xbb\x04\xbc\xad\x22\x7d\x8d\x89\xda\x77\xaa\x75\x4b\x69\x2a\xd8\x6f\x0e\xca\x2c\x65\x05\x95\x69\x89\x38\xf5\x57\x21\x07\x58\x4a\x8a\x01\xfb\x88\x6b\xa1\x4b\x69\x03\x0d\x77\xbc\xd2\x61\xd8\x41\x7b\xab\x7f\x9c\x7a\x6f\xf9\x37\x50\x4b\x03\x04\x14\x00\x00\x00\x08\x00\x00\x00\x21\x00\x32\xca\x67\x4c\xf3\x00\x00\x00\xb7\x01\x00\x00\x05\x00\x00\x00\x70\x2e\x6f\x70\x66\x55\x91\xd1\x6e\x83\x30\x0c\x45\x7f\x25\xca\xeb\xd4\xb8\x6c\x0f\x93\x50\xa0\xdf\x12\x25\x06\xdc\x25\x21\x03\x33\xba\xbf\x5f\x1a\x68\x59\xdf\x1c\x5f\x9f\xeb\x6b\x45\x5f\x6e\xc1\x8b\x1f\x9c\x66\x1a\x63\x23\x2b\x75\x96\x97\x56\x27\x63\xbf\x4c\x8f\x22\x6b\x71\x6e\xe4\xc0\x9c\x6a\x80\x75\x5d\x15\xb9\xd4\xa9\x71\xea\xe1\xfd\x7c\xfe\x84\x31\x75\xf2\x80\x3f\x32\x2c\x96\x48\xdf\x0b\x9e\xc8\x61\x64\xea\x08\xa7\x46\x92\x6c\x75\x40\x36\xce\xb0\xd9\x2c\x6b\x67\x9f\xae\x69\x99\x7c\x71\x74\x16\xd0\x63\xc8\xdc\x0c\x95\xaa\x20\x53\xce\xd6\x87\x91\x20\x57\xbc\x58\xc3\x4b\xbf\x8c\x31\xb1\xc7\x5d\xda\xea\x7b\xd7\x9b\xd8\x2f\xf9\x90\x16\x63\x51\x9e\x6f\x0d\x8f\x40\x39\x9a\x89\xd4\xe1\xcc\xad\x26\xc6\x50\xb6\x58\x29\x86\x09\xbb\x5c\xa8\xdb\xc0\xc1\x4b\x11\xd0\x91\x39\xf1\x6f\xc2\x46\x9a\x94\x3c\x59\xc3\xf9\x68\x28\xf2\x5b\x3e\x4a\xc2\x3f\xde\x3c\x78\xa3\xae\xa9\x7f\xa5\x29\xe4\x00\x70\x4d\xd8\xdf\x11\x38\xb6\xcf\x89\x22\x6e\x26\x99\xcd\x3e\x5b\x82\x32\xb5\x6b\xb0\x7f\x4c\xfb\x07\x50\x4b\x03\x04\x14\x00\x00\x00\x08\x00\x00\x00\x21\x00\x78\xb8\x2d\x5b\x73\x00\x00\x00\x94\x00\x00\x00\x07\x00\x00\x00\x63\x2e\x78\x68\x74\x6d\x6c\x25\x8c\x51\x0a\xc3\x20\x10\x05\xaf\x22\x7b\x00\xb7\xa1\x5f\x96\xd5\x9c\xc5\x46\x31\x16\x13\x45\x97\x9a\xde\xbe\x06\xff\x1e\x33\xc3\xa3\xf5\x3a\x92\xf8\xfa\xda\x62\x3e\x35\x2c\xf2\x01\xab\xa1\x9d\x07\x1c\xe2\x6c\x1a\x76\xe6\xf2\x42\xec\xbd\xcb\xfe\x94\xb9\x06\x5c\x94\x52\x78\xdd\x0d\x8c\xd4\x5b\x67\x88\x23\x27\x6f\x98\x70\x0e\xc2\x89\xdf\xd9\xfd\x0c\x15\x43\xf1\x08\xa2\xd5\x4d\x83\x95\x9f\x12\x40\xd8\xc4\x1a\xaa\x77\x80\xa3\x1d\x1e\x67\x89\xf7\xa9\xf9\x03\x50\x4b\x03\x04\x14\x00\x00\x00\x08\x00\x00\x00\x21\x00\xae\xc3\xe4\x5d\xda\x00\x00\x00\xdf\x04\x00\x00\x05\x00\x00\x00\x61\x2e\x6a\x70\x67\xed\x92\x4b\x0a\xc2\x30\x10\x86\x67\x32\xcd\xc3\xb6\x60\x0a\xea\x5e\xd7\xde\xa1\x0b\x41\xd0\xbb\x78\x07\xb7\xae\xf4\x06\xf5\x2c\xe2\xc2\x23\xf8\x00\xf1\x26\x71\xa6\x76\xa1\x85\x5a\x44\xdc\xf9\x85\x0c\x79\xfc\xc9\x4c\xf8\x13\x8e\xe1\x06\x7e\x3e\x9d\x4d\x01\x11\x00\xb9\x41\xb8\xc0\x04\x14\x0a\x12\x95\x10\x91\x44\x1d\x45\x14\x19\x6d\x4c\xd9\x6d\xc7\x71\xb7\xc6\xb8\xc4\x75\x62\x81\x47\x69\x12\xa7\x32\x91\x4b\x1e\x47\x95\x26\xd2\xb1\x35\x36\xfe\x98\xb0\x83\xcc\xe1\x18\x37\x84\x23\x50\x19\x52\x86\x61\x0f\xfd\xb2\xd4\x17\x2c\x2f\x0f\xa4\xe0\xda\xb2\x0b\x67\x48\x09\x41\x79\xf2\xfc\xba\xf5\xea\x7a\x80\x3f\xbf\xa6\xcb\x6e\xf4\x7c\xdd\xa3\x2d\x7b\xe1\xd8\x21\xd4\x6a\x51\x88\x22\xab\x2b\x96\xa5\x82\x10\x73\x5c\x04\x78\x23\x51\x4f\x92\xc6\x3c\x26\xaf\xf2\x34\x57\x92\x0f\x59\x51\xfd\x10\x20\xde\xf1\xdf\x3e\xfd\x4f\x3b\x79\x8b\xf9\xbe\xdd\x7c\xdf\x66\xbe\x48\x8a\x70\xba\x03\x50\x4b\x01\x02\x14\x03\x14\x00\x00\x00\x00\x00\x00\x00\x21\x00\x6f\x61\xab\x2c\x14\x00\x00\x00\x14\x00\x00\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x80\x01\x00\x00\x00\x00\x6d\x69\x6d\x65\x74\x79\x70\x65\x50\x4b\x01\x02\x14\x03\x14\x00\x00\x00\x08\x00\x00\x00\x21\x00\x4a\xcb\xd0\x80\x8a\x00\x00\x00\xd1\x00\x00\x00\x16\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x80\x01\x3a\x00\x00\x00\x4d\x45\x54\x41\x2d\x49\x4e\x46\x2f\x63\x6f\x6e\x74\x61\x69\x6e\x65\x72\x2e\x78\x6d\x6c\x50\x4b\x01\x02\x14\x03\x14\x00\x00\x00\x08\x00\x00\x00\x21\x00\x32\xca\x67\x4c\xf3\x00\x00\x00\xb7\x01\x00\x00\x05\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x80\x01\xf8\x00\x00\x00\x70\x2e\x6f\x70\x66\x50\x4b\x01\x02\x14\x03\x14\x00\x00\x00\x08\x00\x00\x00\x21\x00\x78\xb8\x2d\x5b\x73\x00\x00\x00\x94\x00\x00\x00\x07\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x80\x01\x0e\x02\x00\x00\x63\x2e\x78\x68\x74\x6d\x6c\x50\x4b\x01\x02\x14\x03\x14\x00\x00\x00\x08\x00\x00\x00\x21\x00\xae\xc3\xe4\x5d\xda\x00\x00\x00\xdf\x04\x00\x00\x05\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x80\x01\xa6\x02\x00\x00\x61\x2e\x6a\x70\x67\x50\x4b\x05\x06\x00\x00\x00\x00\x05\x00\x05\x00\x15\x01\x00\x00\xa3\x03\x00\x00\x00\x00";
+    var diag: ebook.Diagnostic = .{};
+    var book = try ebook.Publication.open(testing.allocator, epub, .{}, &diag);
+    defer book.deinit();
+    var blocks = try book.blocks(testing.allocator, book.sections[0].document.?, &diag);
+    defer blocks.deinit();
+    const surface = cairo.Surface.imageCreate(.argb32, 120, 120);
+    defer surface.destroy();
+    const cr = cairo.Context.create(surface);
+    defer cr.destroy();
+    var l = try layout(testing.allocator, cr, &book, &blocks, .{ .width = 120, .height = 120, .margin = 10, .pixel_scale = 1 });
+    defer l.deinit();
+    try testing.expectEqual(@as(usize, 0), l.kept.items.len);
+    l.draw(cr, 0);
+    l.draw(cr, 0);
+    try testing.expectEqual(@as(usize, 0), l.failed_pictures);
+    // Kept once, at a quarter of its size: it is drawn 100 wide.
+    try testing.expectEqual(@as(usize, 1), l.kept.items.len);
+    try testing.expectEqual(@as(u32, 100), l.kept.items[0].w);
+    try testing.expectEqual(@as(u32, 0xff), l.kept.items[0].pixels[0] >> 24);
+    try testing.expect((l.kept.items[0].pixels[0] >> 16) & 255 > 200);
 }

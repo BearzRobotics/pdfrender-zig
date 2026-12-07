@@ -7,6 +7,7 @@
 //! may fall back to something else.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const pcx = @import("pcx.zig");
 const zigimg = @import("zigimg");
 
@@ -30,6 +31,10 @@ pub const max_pixels: usize = 200 * 1000 * 1000;
 /// like the PDF page helper, may turn it off.
 pub var isolate_decoding: bool = true;
 
+/// Windows has no `fork`: there the decoding is always in this process, and a
+/// damaged file that makes zigimg panic ends the program.
+const can_isolate = builtin.os.tag != .windows;
+
 /// Decodes any format zigimg reads. For animated files this is the first frame.
 pub fn decode(allocator: std.mem.Allocator, bytes: []const u8) Error!Decoded {
     // zigimg panics, ending the whole program, on some malformed TIFF, TGA and
@@ -45,8 +50,10 @@ pub fn decode(allocator: std.mem.Allocator, bytes: []const u8) Error!Decoded {
     // a file of a few bytes can claim a picture of gigabytes.
     const claimed = headerPixels(bytes) orelse return error.Unsupported;
     if (claimed > max_pixels) return error.TooBig;
-    if (!isolate_decoding) return decodeInProcess(allocator, bytes, null);
-    return decodeIsolated(allocator, bytes, claimed);
+    if (can_isolate) {
+        if (isolate_decoding) return decodeIsolated(allocator, bytes, claimed);
+    }
+    return decodeInProcess(allocator, bytes, null);
 }
 
 /// zigimg's decoding, with its memory from a pool of its own, thrown away
@@ -550,6 +557,7 @@ test {
 // Files that make zigimg panic (R2-IMG-001). Without the child process these
 // tests end the test program; with it they are `Unsupported`.
 test "a PNG chunk of nearly 4 GiB does not end the program" {
+    if (!can_isolate) return error.SkipZigTest;
     const a = std.testing.allocator;
     // A valid header for a 1 by 1 picture, then an unknown chunk whose length is 2^32 - 2.
     const png = "\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90\x77\x53\xde" ++
@@ -558,6 +566,7 @@ test "a PNG chunk of nearly 4 GiB does not end the program" {
 }
 
 test "an ASCII PPM whose largest value is 0 does not end the program" {
+    if (!can_isolate) return error.SkipZigTest;
     const a = std.testing.allocator;
     try std.testing.expectError(error.Unsupported, decode(a, "P3\n1 1\n0\n0 0 0\n"));
 }
@@ -570,6 +579,7 @@ test "a child that dies leaves the caller alive, and a good file still decodes" 
 }
 
 test "a JPEG that makes zigimg panic does not end the program" {
+    if (!can_isolate) return error.SkipZigTest;
     // A progressive grayscale JPEG with a few bytes of its entropy data changed
     // (found by mutation testing): zigimg indexes past a block.
     const a = std.testing.allocator;

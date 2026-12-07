@@ -83,7 +83,11 @@ read here). Liberation Sans, Serif and Mono are the usual choice on Linux.
   in must ship its copyright notice (the `LICENSE` file of that package).
 * No memory or CPU limit is set here. A hostile file can ask for a lot: limit the child.
 
-## Ebooks (unreleased)
+## Ebooks (0.3.0 release candidate)
+
+```sh
+zig fetch --save=pdfrender https://github.com/BearzRobotics/pdfrender-zig/releases/download/v0.3.0-rc.1/pdfrender-0.3.0-rc.1.tar.gz
+```
 
 The `ebookrender` module lays out and draws what [ebook-zig](https://github.com/BearzRobotics/ebook-zig)
 reads (EPUB, MOBI, AZW3, DAISY text). Ask for it with `-Debook=true`, or on the dependency:
@@ -101,7 +105,8 @@ var pages = try ebookrender.layout(gpa, cr, &book, &blocks, .{ .width = 480, .he
 pages.draw(cr, 0);                                                // paint the background first
 ```
 
-A page can also say what is under a point (`linkAt`, `offsetAt`), where to highlight a range
+Pictures are decoded when a page is drawn, so `draw` takes the layout by pointer, one thread at
+a time. A page can also say what is under a point (`linkAt`, `offsetAt`), where to highlight a range
 (`rects`) and which page holds a position (`pageOf`). Positions are byte offsets into
 `blocks.text`, so they survive a change of page or type size. `src/ebook.zig` says what is not
 done: no right-to-left text, shaping, hyphenation, book fonts or real tables.
