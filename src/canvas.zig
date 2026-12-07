@@ -375,6 +375,15 @@ fn blend(op: Operator, src: u32, dst: u32) u32 {
 pub const FillRule = enum { winding, even_odd };
 pub const LineCap = enum { butt, round, square };
 pub const LineJoin = enum { miter, round, bevel };
+/// cairo's: of these only the advance is worked out here.
+pub const TextExtents = extern struct {
+    x_bearing: f64,
+    y_bearing: f64,
+    width: f64,
+    height: f64,
+    x_advance: f64,
+    y_advance: f64,
+};
 pub const FontSlant = enum { normal, italic, oblique };
 pub const FontWeight = enum { normal, bold };
 
@@ -972,6 +981,30 @@ pub const Context = struct {
             g.cr.closePath();
         }
     };
+
+    /// How far `showText` would move along. With no font to measure, half the
+    /// size for each character, so that a layout still holds together.
+    pub fn textExtents(self: *Context, text: [*:0]const u8, out: *TextExtents) void {
+        out.* = std.mem.zeroes(TextExtents);
+        const st = &self.state;
+        const chars = std.unicode.Utf8View.init(std.mem.span(text)) catch return;
+        var it = chars.iterator();
+        const font: ?truetype.Font = parsed: {
+            const loader = font_loader orelse break :parsed null;
+            const data = loader(st.font_family, st.bold, st.italic) orelse break :parsed null;
+            const f = truetype.Font.parse(data) catch break :parsed null;
+            break :parsed if (f.units_per_em == 0) null else f;
+        };
+        var x: f64 = 0;
+        while (it.nextCodepoint()) |cp| {
+            if (font) |f| {
+                const gid = f.glyphForUnicode(cp) orelse continue;
+                x += @as(f64, @floatFromInt(f.advance(gid))) * st.font_size / @as(f64, @floatFromInt(f.units_per_em));
+            } else x += st.font_size / 2;
+        }
+        out.width = x;
+        out.x_advance = x;
+    }
 
     /// `text` at the origin, filled with the source, in a font from `font_loader`.
     pub fn showText(self: *Context, text: [*:0]const u8) void {

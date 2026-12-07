@@ -21,6 +21,7 @@ A program that also imports pdf-zig itself should pin the same pdf-zig release a
 | `imgcodec` | image decoding (PNG, JPEG, GIF, ...) over `zigimg` |
 | `zigimg` | the vendored, patched zigimg: take it from here to have one copy |
 | `truetype` | glyph outlines and widths |
+| `ebookrender` | ebook pages (only with `-Debook=true`) |
 | `openjpeg` | built-in OpenJPEG on Windows, empty elsewhere: only for a program that builds `render.zig` itself |
 
 ## One page into a buffer
@@ -74,6 +75,29 @@ read here). Liberation Sans, Serif and Mono are the usual choice on Linux.
   own decoder, which reads most of it. OpenJPEG is BSD-2-Clause: a program released with it built
   in must ship its copyright notice (the `LICENSE` file of that package).
 * No memory or CPU limit is set here. A hostile file can ask for a lot: limit the child.
+
+## Ebooks (unreleased)
+
+The `ebookrender` module lays out and draws what [ebook-zig](https://github.com/BearzRobotics/ebook-zig)
+reads (EPUB, MOBI, AZW3, DAISY text). Ask for it with `-Debook=true`, or on the dependency:
+
+```zig
+const dep = b.dependency("pdfrender", .{ .target = target, .optimize = optimize, .ebook = true });
+exe.root_module.addImport("ebookrender", dep.module("ebookrender"));
+```
+
+Import `ebook` from the same ebook-zig release as `build.zig.zon` here, so there is one module.
+
+```zig
+var blocks = try book.blocks(gpa, resource, &diag);               // one chapter, with its styles
+var pages = try ebookrender.layout(gpa, cr, &book, &blocks, .{ .width = 480, .height = 720 });
+pages.draw(cr, 0);                                                // paint the background first
+```
+
+A page can also say what is under a point (`linkAt`, `offsetAt`), where to highlight a range
+(`rects`) and which page holds a position (`pageOf`). Positions are byte offsets into
+`blocks.text`, so they survive a change of page or type size. `src/ebook.zig` says what is not
+done: no right-to-left text, shaping, hyphenation, book fonts or real tables.
 
 ## Using cairo instead
 

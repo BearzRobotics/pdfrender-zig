@@ -36,6 +36,17 @@ pub fn build(b: *std.Build) void {
     render.addCSourceFile(.{ .file = b.path("third_party/stb/stb_impl.c"), .flags = &.{"-O2"} });
     render.addIncludePath(b.path("third_party/stb"));
 
+    // Ebook pages, from ebook-zig's blocks. Opt in with -Debook=true (or
+    // `.ebook = true` on the dependency), so that others do not fetch ebook-zig.
+    const with_ebook = b.option(bool, "ebook", "Provide the ebookrender module (fetches ebook-zig)") orelse false;
+    const ebookrender: ?*std.Build.Module = if (!with_ebook) null else if (b.lazyDependency("ebook", .{ .target = target, .optimize = optimize })) |dep| m: {
+        const m = b.addModule("ebookrender", .{ .root_source_file = b.path("src/ebook.zig"), .target = target, .optimize = optimize, .link_libc = true });
+        m.addImport("ebook", dep.module("ebook"));
+        m.addImport("canvas", canvas);
+        m.addImport("imgcodec", imgcodec);
+        break :m m;
+    } else null;
+
     const usage = b.createModule(.{ .root_source_file = b.path("src/usage_test.zig"), .target = target, .optimize = optimize });
     usage.addImport("pdfrender", render);
     usage.addImport("canvas", canvas);
@@ -45,6 +56,7 @@ pub fn build(b: *std.Build) void {
     for ([_]*std.Build.Module{ truetype, imgcodec, canvas, render, usage }) |m| {
         test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m })).step);
     }
+    if (ebookrender) |m| test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m })).step);
 }
 
 /// The module "openjpeg": `bundled` says whether the library's C code is part of

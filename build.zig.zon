@@ -23,6 +23,12 @@
             .hash = "N-V-__8AAErpmgC0gnamssY7Q0KC4uTsTdF6jv93to_-mPEN",
             .lazy = true,
         },
+        // ebook-zig, for the ebookrender module only (-Debook=true).
+        .ebook = .{
+            .url = "https://github.com/BearzRobotics/ebook-zig/releases/download/v0.1.0-rc.2/ebook-0.1.0-rc.2.tar.gz",
+            .hash = "ebook-0.1.0-rc.2-aK2GCY8AGgBYrmzeKgg25mmmiFwq9JQBg9lwVR-uS8nI",
+            .lazy = true,
+        },
     },
     .paths = .{ "build.zig", "build.zig.zon", "src", "third_party", "LICENSE", "README.md" },
 }
