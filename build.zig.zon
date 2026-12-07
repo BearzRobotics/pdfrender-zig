@@ -1,0 +1,18 @@
+.{
+    .name = .pdfrender,
+    .fingerprint = 0x8ff3382c53e1a34e,
+    .version = "0.1.0",
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        // Sibling checkout, so that every program here uses one copy.
+        .pdf = .{ .path = "../pdf-zig" },
+        // z2d (MPL-2.0): rasterizes paths.
+        .z2d = .{
+            .url = "https://deps.files.ghostty.org/z2d-40af3e84a4e15a9f31d126b3f281f23ce6a3dae5.tar.gz",
+            .hash = "z2d-0.13.0-j5P_HgsRFABzZDH54gI35P0OSrg7HFyJwS2bXX5uBdU4",
+        },
+        // Vendored from dkde, patched against hostile files; see third_party/zigimg.
+        .zigimg = .{ .path = "third_party/zigimg" },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "src", "third_party", "LICENSE", "README.md" },
+}

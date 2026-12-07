@@ -1,0 +1,75 @@
+# pdfrender-zig
+
+Draws PDF pages into a pixel buffer. [pdf-zig](../pdf-zig) reads the file; this draws what it
+says. No cairo, GLib or GTK: paths are rasterized with z2d. GPL-2.0-or-later.
+
+Started as a copy of dkde's `src/pdfrender` (2026-12-06). Needs Zig 0.17.1 and `pdf-zig` as a
+sibling directory.
+
+## Modules
+
+| Module | What it is |
+|---|---|
+| `pdfrender` | `Document`, `pageSize`, `renderPage`, `pageText`, `Diag` |
+| `canvas` | `Surface` and `Context`, with cairo's names for the part the renderer uses |
+| `imgcodec` | image decoding (PNG, JPEG, GIF, ...) over `zigimg` |
+| `zigimg` | the vendored, patched zigimg: take it from here to have one copy |
+| `truetype` | glyph outlines and widths |
+
+## One page into a buffer
+
+`src/usage_test.zig` is the full example, run by `zig build test`:
+
+```zig
+const doc = try render.Document.openFromMemory(gpa, bytes); // or open(gpa, path)
+defer doc.close();                                           // ...WithPassword for encrypted files
+const size = render.pageSize(doc, 0).?;                      // points, rotation applied
+const surface = canvas.Surface.imageCreate(.argb32, w, h);   // w = ceil(size.w * scale)
+defer surface.destroy();
+const cr = canvas.Context.create(surface);
+defer cr.destroy();
+cr.setSourceRgb(1, 1, 1);
+cr.paint();
+try render.renderPage(gpa, doc, 0, cr, scale, &diag);
+```
+
+The result is `surface.pixels`: `surface.w * surface.h` values, rows top down with no padding,
+**premultiplied** `0xAARRGGBB` in a `u32` (bytes B, G, R, A on little-endian).
+
+## Fonts for text with no embedded font
+
+Set `canvas.font_loader` before drawing, or such text is left out:
+
+```zig
+fn load(family: canvas.FontFamily, bold: bool, italic: bool) ?[]const u8 // TrueType bytes
+canvas.font_loader = &load;
+```
+
+The bytes must stay valid. TrueType outlines only (an OpenType font with CFF outlines is not
+read here). Liberation Sans, Serif and Mono are the usual choice on Linux.
+
+## Global state, threads and forked children
+
+* `canvas.font_loader` and `imgcodec.isolate_decoding` are plain globals: set them first.
+* `imgcodec` decodes each image in a `fork`ed child of its own, because zigimg can panic on
+  damaged files. In a child you already fork and can afford to lose, set
+  `imgcodec.isolate_decoding = false`.
+* `canvas` allocates with `std.heap.smp_allocator`, whatever allocator is passed to
+  `renderPage`. Fork from a process that has not started threads using it, or the child can
+  inherit a held lock.
+* Draw on one thread at a time: one image fallback uses a C global (`stbi_jpeg_raw_cmyk`), and
+  a `Document` is not locked.
+* JPEG 2000 and JBIG2 images use the system's OpenJPEG and jbig2dec, loaded with `dlopen` at
+  the first such image (before that point a sandbox must allow it, or preload them). Without
+  them the image is a pale box.
+* No memory or CPU limit is set here. A hostile file can ask for a lot: limit the child.
+
+## Using cairo instead
+
+`render.zig` imports `canvas` by name. A program with cairo can put its cairo bindings there:
+
+```zig
+const render = dep.module("pdfrender");
+render.addImport("canvas", cairo_module); // replaces z2d's canvas
+render.linkSystemLibrary("cairo", .{});
+```
