@@ -16,7 +16,7 @@ A program that also imports pdf-zig itself should pin the same pdf-zig release a
 
 | Module | What it is |
 |---|---|
-| `pdfrender` | `Document`, `pageSize`, `renderPage`, `pageText`, `Diag` |
+| `pdfrender` | `Document`, `pageSize`, `renderPage` / `renderPageWith`, `pageText`, `Diag`, `cff` |
 | `canvas` | `Surface` and `Context`, with cairo's names for the part the renderer uses |
 | `imgcodec` | image decoding (PNG, JPEG, GIF, ...) over `zigimg` |
 | `zigimg` | the vendored, patched zigimg: take it from here to have one copy |
@@ -44,6 +44,12 @@ try render.renderPage(gpa, doc, 0, cr, scale, &diag);
 
 The result is `surface.pixels`: `surface.w * surface.h` values, rows top down with no padding,
 **premultiplied** `0xAARRGGBB` in a `u32` (bytes B, G, R, A on little-endian).
+
+Annotations (highlights, notes, stamps, form field contents) are drawn with the page. A viewer
+that draws them itself calls `renderPageWith(..., .{ .annotations = false })`.
+
+For a `.otf` file: `render.cff.tableOfSfnt` and `render.cff.Font.parse` give the outlines,
+`truetype.Font.parseMetrics` the character map and widths.
 
 ## Fonts for text with no embedded font
 

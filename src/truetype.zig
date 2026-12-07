@@ -45,6 +45,16 @@ pub const Font = struct {
     descender: i16 = 0,
 
     pub fn parse(data: []const u8) Error!Font {
+        return parseTables(data, false);
+    }
+
+    /// The character map and widths of any OpenType font, also one with CFF
+    /// outlines (.otf), which `parse` refuses; `outline` may not work on it.
+    pub fn parseMetrics(data: []const u8) Error!Font {
+        return parseTables(data, true);
+    }
+
+    fn parseTables(data: []const u8, any_outlines: bool) Error!Font {
         if (data.len < 12) return error.BadFont;
         var base: usize = 0;
         // A TrueType collection: use its first font.
@@ -63,7 +73,7 @@ pub const Font = struct {
             const name = data[rec .. rec + 4];
             const t = Table{ .off = try u32At(data, rec + 8), .len = try u32At(data, rec + 12) };
             if (t.off > data.len or t.len > data.len - t.off) continue; // a table cut short: ignore it
-            if (std.mem.eql(u8, name, "head")) head = t else if (std.mem.eql(u8, name, "maxp")) maxp = t else if (std.mem.eql(u8, name, "hhea")) hhea = t else if (std.mem.eql(u8, name, "glyf")) f.glyf = t else if (std.mem.eql(u8, name, "loca")) f.loca = t else if (std.mem.eql(u8, name, "cmap")) f.cmap = t else if (std.mem.eql(u8, name, "hmtx")) f.hmtx = t else if (std.mem.eql(u8, name, "CFF ")) return error.Unsupported;
+            if (std.mem.eql(u8, name, "head")) head = t else if (std.mem.eql(u8, name, "maxp")) maxp = t else if (std.mem.eql(u8, name, "hhea")) hhea = t else if (std.mem.eql(u8, name, "glyf")) f.glyf = t else if (std.mem.eql(u8, name, "loca")) f.loca = t else if (std.mem.eql(u8, name, "cmap")) f.cmap = t else if (std.mem.eql(u8, name, "hmtx")) f.hmtx = t else if (std.mem.eql(u8, name, "CFF ") and !any_outlines) return error.Unsupported;
         }
         if (head.len < 54 or maxp.len < 6) return error.BadFont;
         f.units_per_em = try u16At(data, head.off + 18);
@@ -75,7 +85,7 @@ pub const Font = struct {
             f.descender = try i16At(data, hhea.off + 6);
         }
         if (hhea.len >= 36) f.num_hmetrics = try u16At(data, hhea.off + 34);
-        if (f.glyf.len == 0 or f.loca.len == 0) return error.BadFont;
+        if (!any_outlines and (f.glyf.len == 0 or f.loca.len == 0)) return error.BadFont;
         return f;
     }
 
@@ -234,7 +244,7 @@ pub const Font = struct {
     }
 
     fn outlineAt(self: Font, gid: u16, sink: anytype, m: [6]f64, depth: u8, left: *u32) Error!void {
-        if (depth > 6 or left.* == 0) return error.BadFont;
+        if (depth > 6 or left.* == 0 or self.glyf.len == 0 or self.loca.len == 0) return error.BadFont;
         left.* -= 1;
         const g = (try self.glyphRange(gid)) orelse return;
         const ncont = try i16At(g, 0);

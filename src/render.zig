@@ -17,7 +17,10 @@ const std = @import("std");
 const cairo = @import("canvas");
 const pdf = @import("pdf");
 const truetype = @import("truetype");
-const cff = @import("cff.zig");
+/// Compact Font Format outlines, as in a .otf file: `cff.tableOfSfnt` finds the
+/// table, `cff.Font.parse` reads it. Its character map and widths: `truetype`'s
+/// `Font.parseMetrics`.
+pub const cff = @import("cff.zig");
 const type1 = @import("type1.zig");
 const codecs = @import("codecs.zig");
 const stb = @import("stb");
@@ -1040,8 +1043,28 @@ fn noteOmissions(omissions: display.Omissions, diag: *Diag) void {
     diag.incomplete = omissions.contentMissing();
 }
 
+pub const Options = struct {
+    /// Draw what is on top of the page: highlights, notes, stamps and the
+    /// contents of form fields. Off for a viewer that draws these itself.
+    annotations: bool = true,
+};
+
 pub fn renderPage(allocator: std.mem.Allocator, doc: *Document, index: usize, cr: *cairo.Context, scale: f64, diag: *Diag) Error!void {
-    const page = pdf.pages.page(&doc.doc, doc.pages, index) orelse return error.NoSuchPage;
+    return renderPageWith(allocator, doc, index, cr, scale, diag, .{});
+}
+
+pub fn renderPageWith(allocator: std.mem.Allocator, doc: *Document, index: usize, cr: *cairo.Context, scale: f64, diag: *Diag, options: Options) Error!void {
+    var page = pdf.pages.page(&doc.doc, doc.pages, index) orelse return error.NoSuchPage;
+    // The library draws whatever the page lists: without them, hand it the
+    // page without its list.
+    var kept: std.ArrayList(std.meta.Child(@TypeOf(page.dict.entries))) = .empty;
+    defer kept.deinit(allocator);
+    if (!options.annotations) {
+        for (page.dict.entries) |entry| {
+            if (!std.mem.eql(u8, entry.key, "Annots")) try kept.append(allocator, entry);
+        }
+        page.dict = .{ .entries = kept.items };
+    }
     diag.page = index;
     diag.incomplete = false;
     var dl = doc.renderer.render(allocator, page) catch |e| switch (e) {
@@ -1346,4 +1369,36 @@ test "a device or a folder is not read as a file" {
 
 test {
     _ = codecs;
+}
+
+test "annotations are drawn, and can be left out" {
+    const a = std.testing.allocator;
+    // A red square and a yellow highlight, neither with a stored appearance.
+    const bytes = try buildPdf(a, "", ">> /Annots [6 0 R 7 0 R] /X <<", 0, &.{
+        .{ .dict = "<< /Type /Annot /Subtype /Square /Rect [20 20 80 80] /C [1 0 0] /IC [1 0 0] >>" },
+        .{ .dict = "<< /Type /Annot /Subtype /Highlight /Rect [100 40 180 60] /QuadPoints [100 60 180 60 100 40 180 40] /C [1 1 0] >>" },
+    });
+    defer a.free(bytes);
+    for ([_]bool{ true, false }) |annotations| {
+        var diag = Diag.init(a);
+        defer diag.deinit();
+        const doc = try Document.openFromMemory(a, bytes);
+        defer doc.close();
+        const surface = cairo.Surface.imageCreate(.argb32, 400, 200);
+        defer surface.destroy();
+        const cr = cairo.Context.create(surface);
+        defer cr.destroy();
+        cr.setSourceRgb(1, 1, 1);
+        cr.paint();
+        try renderPageWith(a, doc, 0, cr, 2.0, &diag, .{ .annotations = annotations });
+        surface.flush();
+        const white = [3]u8{ 255, 255, 255 };
+        if (annotations) {
+            try std.testing.expectEqual([3]u8{ 255, 0, 0 }, pixel(surface, 100, 100));
+            try std.testing.expectEqual([3]u8{ 255, 255, 0 }, pixel(surface, 280, 100));
+        } else {
+            try std.testing.expectEqual(white, pixel(surface, 100, 100));
+            try std.testing.expectEqual(white, pixel(surface, 280, 100));
+        }
+    }
 }
