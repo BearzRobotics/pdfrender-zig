@@ -20,6 +20,7 @@ const truetype = @import("truetype");
 const cff = @import("cff.zig");
 const type1 = @import("type1.zig");
 const codecs = @import("codecs.zig");
+const stb = @import("stb");
 const imgcodec = @import("imgcodec");
 pub const Diag = @import("diag.zig").Diag;
 /// Loads the system's JPEG 2000 and JBIG2 libraries now: for a program that is
@@ -27,10 +28,6 @@ pub const Diag = @import("diag.zig").Diag;
 pub const preloadCodecs = @import("codecs.zig").preload;
 
 const display = pdf.display;
-
-extern fn stbi_load_from_memory(buffer: [*]const u8, len: c_int, x: *c_int, y: *c_int, comp: *c_int, req_comp: c_int) ?[*]u8;
-extern fn stbi_image_free(data: *anyopaque) void;
-extern var stbi_jpeg_raw_cmyk: c_int;
 
 pub const Error = error{ NoSuchPage, OutOfMemory };
 
@@ -771,8 +768,8 @@ fn jpeg(a: std.mem.Allocator, data: []const u8) imgcodec.Error!imgcodec.Decoded 
     var y: c_int = 0;
     var n: c_int = 0;
     const len = std.math.cast(c_int, data.len) orelse return error.TooBig;
-    const raw = stbi_load_from_memory(data.ptr, len, &x, &y, &n, 4) orelse return error.Unsupported;
-    defer stbi_image_free(raw);
+    const raw = stb.stbi_load_from_memory(data.ptr, len, &x, &y, &n, 4) orelse return error.Unsupported;
+    defer stb.stbi_image_free(raw);
     const w: usize = @intCast(x);
     const h: usize = @intCast(y);
     return .{ .width = w, .height = h, .rgba = try a.dupe(u8, raw[0 .. w * h * 4]) };
@@ -796,14 +793,14 @@ fn codecPixels(d: *Draw, a: std.mem.Allocator, cr: *cairo.Context, im: display.I
             var cx: c_int = 0;
             var cy: c_int = 0;
             var cn: c_int = 0;
-            stbi_jpeg_raw_cmyk = 1;
-            const raw = stbi_load_from_memory(k.data.ptr, @intCast(@min(k.data.len, std.math.maxInt(c_int))), &cx, &cy, &cn, 4);
-            stbi_jpeg_raw_cmyk = 0;
+            stb.stbi_jpeg_raw_cmyk = 1;
+            const raw = stb.stbi_load_from_memory(k.data.ptr, @intCast(@min(k.data.len, std.math.maxInt(c_int))), &cx, &cy, &cn, 4);
+            stb.stbi_jpeg_raw_cmyk = 0;
             const px4 = raw orelse {
                 d.diag.note("image-jpeg-failed", "");
                 return null;
             };
-            defer stbi_image_free(px4);
+            defer stb.stbi_image_free(px4);
             const w: u32 = @intCast(cx);
             const h: u32 = @intCast(cy);
             return pdf.image.fromSamples(doc, a, im, px4[0 .. @as(usize, w) * h * 4], w, h, 4) catch {
@@ -814,11 +811,11 @@ fn codecPixels(d: *Draw, a: std.mem.Allocator, cr: *cairo.Context, im: display.I
         var x: c_int = 0;
         var y: c_int = 0;
         var n: c_int = 0;
-        const raw = stbi_load_from_memory(k.data.ptr, @intCast(@min(k.data.len, std.math.maxInt(c_int))), &x, &y, &n, 3) orelse {
+        const raw = stb.stbi_load_from_memory(k.data.ptr, @intCast(@min(k.data.len, std.math.maxInt(c_int))), &x, &y, &n, 3) orelse {
             d.diag.note("image-jpeg-failed", "");
             return null;
         };
-        defer stbi_image_free(raw);
+        defer stb.stbi_image_free(raw);
         const w: u32 = @intCast(x);
         const h: u32 = @intCast(y);
         return pdf.image.fromSamples(doc, a, im, raw[0 .. @as(usize, w) * h * 3], w, h, 3) catch {

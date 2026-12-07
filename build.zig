@@ -26,15 +26,18 @@ pub fn build(b: *std.Build) void {
     canvas.addImport("z2d", z2d);
     canvas.addImport("truetype", truetype);
 
+    // JPEG for what zigimg refuses: stb_image, built by Zig's own C compiler.
+    const stb = b.addModule("stb", .{ .root_source_file = b.path("src/stb.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    stb.addCSourceFile(.{ .file = b.path("third_party/stb/stb_impl.c"), .flags = &.{"-O2"} });
+    stb.addIncludePath(b.path("third_party/stb"));
+
     const render = b.addModule("pdfrender", .{ .root_source_file = b.path("src/render.zig"), .target = target, .optimize = optimize, .link_libc = true });
     render.addImport("pdf", pdf);
     render.addImport("truetype", truetype);
     render.addImport("imgcodec", imgcodec);
     render.addImport("canvas", canvas);
     render.addImport("openjpeg", openjpeg);
-    // JPEG for what zigimg refuses: stb_image, built by Zig's own C compiler.
-    render.addCSourceFile(.{ .file = b.path("third_party/stb/stb_impl.c"), .flags = &.{"-O2"} });
-    render.addIncludePath(b.path("third_party/stb"));
+    render.addImport("stb", stb);
 
     // Ebook pages, from ebook-zig's blocks. Opt in with -Debook=true (or
     // `.ebook = true` on the dependency), so that others do not fetch ebook-zig.
@@ -44,6 +47,7 @@ pub fn build(b: *std.Build) void {
         m.addImport("ebook", dep.module("ebook"));
         m.addImport("canvas", canvas);
         m.addImport("imgcodec", imgcodec);
+        m.addImport("stb", stb);
         break :m m;
     } else null;
 

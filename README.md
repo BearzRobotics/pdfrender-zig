@@ -22,7 +22,8 @@ A program that also imports pdf-zig itself should pin the same pdf-zig release a
 | `zigimg` | the vendored, patched zigimg: take it from here to have one copy |
 | `truetype` | glyph outlines and widths |
 | `ebookrender` | ebook pages (only with `-Debook=true`) |
-| `openjpeg` | built-in OpenJPEG on Windows, empty elsewhere: only for a program that builds `render.zig` itself |
+| `stb` | stb_image's JPEG decoder, shared by the two renderers |
+| `openjpeg` | built-in OpenJPEG on Windows, empty elsewhere: for a program that builds `render.zig` itself (it needs this and `stb`) |
 
 ## One page into a buffer
 
