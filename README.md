@@ -1,10 +1,16 @@
 # pdfrender-zig
 
-Draws PDF pages into a pixel buffer. [pdf-zig](../pdf-zig) reads the file; this draws what it
+Draws PDF pages into a pixel buffer. [pdf-zig](https://github.com/BearzRobotics/pdf-zig) reads the file; this draws what it
 says. No cairo, GLib or GTK: paths are rasterized with z2d. GPL-2.0-or-later.
 
-Started as a copy of dkde's `src/pdfrender` (2026-12-06). Needs Zig 0.17.1 and `pdf-zig` as a
-sibling directory.
+Started as a copy of [dkde](https://github.com/BearzRobotics/dkde)'s PDF renderer. Needs Zig 0.17.1.
+
+```sh
+zig fetch --save=pdfrender https://github.com/BearzRobotics/pdfrender-zig/releases/download/v0.1.0/pdfrender-0.1.0.tar.gz
+```
+
+A program that also imports pdf-zig itself should pin the same pdf-zig release as
+`build.zig.zon` here, so that both get one module.
 
 ## Modules
 

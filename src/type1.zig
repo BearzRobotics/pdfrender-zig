@@ -649,7 +649,7 @@ fn loadFile(a: std.mem.Allocator, path: [*:0]const u8) !?[]u8 {
 
 test "a real Type 1 font draws glyphs" {
     const a = std.testing.allocator;
-    const bytes = (try loadFile(a, "/mnt/wslg/distro/usr/share/fonts/type1/urw-base35/NimbusRoman-Italic.t1")) orelse return error.SkipZigTest;
+    const bytes = (try loadFile(a, "/usr/share/fonts/type1/urw-base35/NimbusRoman-Italic.t1")) orelse return error.SkipZigTest;
     defer a.free(bytes);
     var arena = std.heap.ArenaAllocator.init(a);
     defer arena.deinit();

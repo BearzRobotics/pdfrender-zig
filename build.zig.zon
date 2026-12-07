@@ -4,8 +4,11 @@
     .version = "0.1.0",
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
-        // Sibling checkout, so that every program here uses one copy.
-        .pdf = .{ .path = "../pdf-zig" },
+        // The same release that dkde pins, so that a program has one copy.
+        .pdf = .{
+            .url = "https://github.com/BearzRobotics/pdf-zig/releases/download/v0.11.0/pdf-0.11.0.tar.gz",
+            .hash = "pdf-0.11.0-H1tZ4pXYQACgP0zH2KegVD_h1TAlo1tmc3jIHiyzyVUa",
+        },
         // z2d (MPL-2.0): rasterizes paths.
         .z2d = .{
             .url = "https://deps.files.ghostty.org/z2d-40af3e84a4e15a9f31d126b3f281f23ce6a3dae5.tar.gz",

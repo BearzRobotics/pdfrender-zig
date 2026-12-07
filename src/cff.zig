@@ -949,7 +949,7 @@ fn loadFile(a: std.mem.Allocator, path: [*:0]const u8) !?[]u8 {
 
 test "a real CID-keyed OpenType font draws glyphs" {
     const a = std.testing.allocator;
-    const path = "/home/dakota/git/LiberNT/media/fonts/NotoSansSC-Regular.otf";
+    const path = "/usr/share/fonts/opentype/noto/NotoSansSC-Regular.otf";
     const bytes = (try loadFile(a, path)) orelse return error.SkipZigTest;
     defer a.free(bytes);
     const table = tableOfSfnt(bytes) orelse return error.SkipZigTest;
