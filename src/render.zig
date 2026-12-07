@@ -1203,10 +1203,9 @@ test "content the library leaves out is reported" {
 test "inline images are drawn, with their abbreviated keys" {
     const a = std.testing.allocator;
     // A 2x1 RGB inline image (red, blue) and a 1-bit stencil painted in green; the page is 200x100 at scale 2.
-    const bytes = try buildPdf(a,
-        "q 40 0 0 20 10 60 cm\nBI /W 2 /H 1 /CS /RGB /BPC 8 ID \xFF\x00\x00\x00\x00\xFF EI Q\n" ++
-            "0 0.6 0 rg q 30 0 0 20 100 60 cm\nBI /IM true /W 1 /H 1 /BPC 1 ID \x00 EI Q\n" ++
-            "0 0 0 rg 10 10 20 20 re f", "", 0, &.{});
+    const bytes = try buildPdf(a, "q 40 0 0 20 10 60 cm\nBI /W 2 /H 1 /CS /RGB /BPC 8 ID \xFF\x00\x00\x00\x00\xFF EI Q\n" ++
+        "0 0.6 0 rg q 30 0 0 20 100 60 cm\nBI /IM true /W 1 /H 1 /BPC 1 ID \x00 EI Q\n" ++
+        "0 0 0 rg 10 10 20 20 re f", "", 0, &.{});
     defer a.free(bytes);
     var diag = Diag.init(a);
     diag.verbose = false;
@@ -1346,4 +1345,8 @@ test {
 test "a device or a folder is not read as a file" {
     try std.testing.expectError(error.FileUnreadable, Document.open(std.testing.allocator, "/dev/zero"));
     try std.testing.expectError(error.FileUnreadable, Document.open(std.testing.allocator, "/"));
+}
+
+test {
+    _ = codecs;
 }

@@ -6,7 +6,7 @@ says. No cairo, GLib or GTK: paths are rasterized with z2d. GPL-2.0-or-later.
 Started as a copy of [dkde](https://github.com/BearzRobotics/dkde)'s PDF renderer. Needs Zig 0.17.1.
 
 ```sh
-zig fetch --save=pdfrender https://github.com/BearzRobotics/pdfrender-zig/releases/download/v0.1.1/pdfrender-0.1.1.tar.gz
+zig fetch --save=pdfrender https://github.com/BearzRobotics/pdfrender-zig/releases/download/v0.2.0/pdfrender-0.2.0.tar.gz
 ```
 
 A program that also imports pdf-zig itself should pin the same pdf-zig release as
@@ -21,6 +21,7 @@ A program that also imports pdf-zig itself should pin the same pdf-zig release a
 | `imgcodec` | image decoding (PNG, JPEG, GIF, ...) over `zigimg` |
 | `zigimg` | the vendored, patched zigimg: take it from here to have one copy |
 | `truetype` | glyph outlines and widths |
+| `openjpeg` | built-in OpenJPEG on Windows, empty elsewhere: only for a program that builds `render.zig` itself |
 
 ## One page into a buffer
 
@@ -66,8 +67,12 @@ read here). Liberation Sans, Serif and Mono are the usual choice on Linux.
 * Draw on one thread at a time: one image fallback uses a C global (`stbi_jpeg_raw_cmyk`), and
   a `Document` is not locked.
 * JPEG 2000 and JBIG2 images use the system's OpenJPEG and jbig2dec, loaded with `dlopen` at
-  the first such image; a sandboxed child calls `render.preloadCodecs()` before it locks itself in. Without
-  them the image is a pale box.
+  the first such image; a sandboxed child calls `render.preloadCodecs()` before it locks itself
+  in. Without them the image is a pale box.
+* On Windows there are no system copies: OpenJPEG is built into the program (module
+  `openjpeg`; `-Dbundle-openjpeg=true` does the same elsewhere), and JBIG2 is left to pdf-zig's
+  own decoder, which reads most of it. OpenJPEG is BSD-2-Clause: a program released with it built
+  in must ship its copyright notice (the `LICENSE` file of that package).
 * No memory or CPU limit is set here. A hostile file can ask for a lot: limit the child.
 
 ## Using cairo instead

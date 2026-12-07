@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! JPEG 2000 (JPXDecode) and JBIG2 (JBIG2Decode) images through the system's
-//! OpenJPEG and jbig2dec, the libraries poppler uses for the same images.
+//! JPEG 2000 (JPXDecode) and JBIG2 (JBIG2Decode) images through OpenJPEG and
+//! jbig2dec, the libraries poppler uses for the same images.
 //!
-//! Both are optional. They are loaded with dlopen the first time an image
+//! On Windows OpenJPEG is built in (the build's "openjpeg" module) and there is
+//! no jbig2dec: pdf-zig's own decoder reads most JBIG2.
+//!
+//! Elsewhere both are the system's, and optional. They are loaded with dlopen the first time an image
 //! needs them, so dkde builds and runs without them (and without their
 //! headers): such images are then drawn as a pale box, as before. In a sample
 //! of 420 PDFs from a real collection, 35% had JPEG 2000 images and 14% JBIG2,
 //! most of them scanned books, where the image is the whole page.
 
 const std = @import("std");
+const openjpeg = @import("openjpeg");
 
 pub const Error = error{ Unavailable, Failed, TooBig, OutOfMemory };
 
@@ -17,7 +21,7 @@ const max_pixels: u64 = 128 * 1000 * 1000;
 
 // ---- loading ---------------------------------------------------------------
 
-/// Windows has neither the libraries nor these calls: such images are pale boxes there.
+/// Windows has neither the libraries nor these calls.
 const windows = @import("builtin").os.tag == .windows;
 
 const libc = struct {
@@ -122,7 +126,13 @@ fn loadOpj() ?*const Opj {
     defer load_lock.unlock();
     if (!opj_tried) {
         opj_tried = true;
-        if (openFirst(&.{ "libopenjp2.so.7", "libopenjp2.so" })) |h| {
+        if (openjpeg.bundled) {
+            var fns: Opj = undefined;
+            inline for (@typeInfo(Opj).@"struct".field_names) |name| {
+                @field(fns, name) = @extern(@FieldType(Opj, name), .{ .name = name });
+            }
+            opj = fns;
+        } else if (openFirst(&.{ "libopenjp2.so.7", "libopenjp2.so" })) |h| {
             var fns: Opj = undefined;
             if (bind(Opj, h, &fns)) opj = fns;
         }
@@ -414,4 +424,22 @@ pub fn decodeJbig2(a: std.mem.Allocator, data: []const u8, globals: ?[]const u8)
     if (@as(u64, page.width) * page.height > max_pixels) return error.TooBig;
     const len = @as(usize, page.stride) * page.height;
     return .{ .width = page.width, .height = page.height, .stride = page.stride, .bits = try a.dupe(u8, bits[0..len]) };
+}
+
+// ---- tests -----------------------------------------------------------------
+
+/// 16x8, lossless: the left half red, the right half (0, 128, 255).
+const test_jp2 = "\x00\x00\x00\x0c\x6a\x50\x20\x20\x0d\x0a\x87\x0a\x00\x00\x00\x14\x66\x74\x79\x70\x6a\x70\x32\x20\x00\x00\x00\x00\x6a\x70\x32\x20\x00\x00\x00\x2d\x6a\x70\x32\x68\x00\x00\x00\x16\x69\x68\x64\x72\x00\x00\x00\x08\x00\x00\x00\x10\x00\x03\x07\x07\x00\x00\x00\x00\x00\x0f\x63\x6f\x6c\x72\x01\x00\x00\x00\x00\x00\x10\x00\x00\x00\xe1\x6a\x70\x32\x63\xff\x4f\xff\x51\x00\x2f\x00\x00\x00\x00\x00\x10\x00\x00\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x10\x00\x00\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00\x00\x03\x07\x01\x01\x07\x01\x01\x07\x01\x01\xff\x52\x00\x0c\x00\x00\x00\x01\x00\x02\x04\x04\x00\x01\xff\x5c\x00\x0a\x40\x40\x48\x48\x50\x48\x48\x50\xff\x64\x00\x25\x00\x01\x43\x72\x65\x61\x74\x65\x64\x20\x62\x79\x20\x4f\x70\x65\x6e\x4a\x50\x45\x47\x20\x76\x65\x72\x73\x69\x6f\x6e\x20\x32\x2e\x35\x2e\x34\xff\x90\x00\x0a\x00\x00\x00\x00\x00\x63\x00\x01\xff\x93\xdf\x80\x60\x0c\xf1\x1d\x7d\xeb\x4a\xa7\x5c\xaa\x7f\xff\x7f\xdf\x80\x38\x08\x7d\x65\x5a\x51\x06\xf8\xdf\x80\x50\x08\x7b\xb2\x26\xd6\x78\x4e\x82\xe2\x0f\xcf\xc0\x14\x0d\x06\x23\xe5\x43\xc7\xda\x0a\x00\x0e\x0c\x95\xf2\x9f\xcf\xc0\x18\x0e\x0c\x96\xfe\x7d\x67\xcf\xc0\x0c\x22\x1a\x0f\xc7\xda\x06\x00\x21\x6e\x0d\xc7\xda\x08\x00\x21\x6e\xc5\x3f\xff\xd9";
+
+test "a JPEG 2000 image is decoded" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const j = decodeJpx(arena.allocator(), test_jp2, false, 0) catch |e| switch (e) {
+        error.Unavailable => return error.SkipZigTest, // no system OpenJPEG
+        else => return e,
+    };
+    try std.testing.expectEqual([2]u32{ 16, 8 }, [2]u32{ j.width, j.height });
+    try std.testing.expectEqual(Jpx.Space.rgb, j.space);
+    try std.testing.expectEqualSlices(u8, &.{ 255, 0, 0 }, j.samples[0..3]);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 128, 255 }, j.samples[j.samples.len - 3 ..]);
 }

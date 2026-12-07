@@ -1,7 +1,7 @@
 .{
     .name = .pdfrender,
     .fingerprint = 0x8ff3382c53e1a34e,
-    .version = "0.1.1",
+    .version = "0.2.0",
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
         // The same release that dkde pins, so that a program has one copy.
@@ -16,6 +16,13 @@
         },
         // Vendored from dkde, patched against hostile files; see third_party/zigimg.
         .zigimg = .{ .path = "third_party/zigimg" },
+        // OpenJPEG (BSD-2-Clause), built in on Windows only. A commit rather than
+        // the 2.5.4 release, for the buffer overflow fixed after it.
+        .openjpeg = .{
+            .url = "https://github.com/uclouvain/openjpeg/archive/8314119b067c0fc77834731168daaebd379fdb12.tar.gz",
+            .hash = "N-V-__8AAErpmgC0gnamssY7Q0KC4uTsTdF6jv93to_-mPEN",
+            .lazy = true,
+        },
     },
     .paths = .{ "build.zig", "build.zig.zon", "src", "third_party", "LICENSE", "README.md" },
 }
