@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH OCaml-LGPL-linking-exception
 //! Lays out and draws ebooks. ebook-zig reads the book and gives each content
 //! document as blocks with computed styles; this breaks them into lines and
 //! pages of a size the caller chooses, and draws a page on a canvas (cairo, or

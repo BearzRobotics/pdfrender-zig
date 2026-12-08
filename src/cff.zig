@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH OCaml-LGPL-linking-exception
 //! Compact Font Format fonts (PDF /FontFile3 with Type1C or CIDFontType0C,
 //! and the 'CFF ' table of an OpenType font): the parser and the Type 2
 //! charstring interpreter that turns a glyph into lines and cubic curves.

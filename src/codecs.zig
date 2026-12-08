@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH OCaml-LGPL-linking-exception
 //! JPEG 2000 (JPXDecode) and JBIG2 (JBIG2Decode) images through OpenJPEG and
 //! jbig2dec, the libraries poppler uses for the same images.
 //!

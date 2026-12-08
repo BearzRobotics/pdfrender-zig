@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH OCaml-LGPL-linking-exception
 //! PCX, the old PC Paintbrush picture format. zigimg's reader ends the program
 //! on some damaged files, so dkde reads PCX itself: every size and offset is
 //! checked and anything unexpected is an error.

@@ -1,7 +1,7 @@
 # pdfrender-zig
 
 Draws PDF pages into a pixel buffer. [pdf-zig](https://github.com/BearzRobotics/pdf-zig) reads the file; this draws what it
-says. No cairo, GLib or GTK: paths are rasterized with z2d. GPL-2.0-or-later.
+says. No cairo, GLib or GTK: paths are rasterized with z2d. LGPL-2.1-or-later with a static linking exception (see Licence).
 
 Started as a copy of [dkde](https://github.com/BearzRobotics/dkde)'s PDF renderer. Needs Zig 0.17.1.
 
@@ -121,3 +121,20 @@ const render = dep.module("pdfrender");
 render.addImport("canvas", cairo_module); // replaces z2d's canvas
 render.linkSystemLibrary("cairo", .{});
 ```
+
+## Licence
+
+This package's own code is LGPL-2.1-or-later with a linking exception (`LICENSE`): a program may
+link it statically and be distributed under its own terms. Releases up to 0.3.0-rc.1 were
+GPL-2.0-or-later.
+
+The exception covers this package only. What a program links with it keeps its own terms:
+
+| Part | Licence |
+|---|---|
+| pdf-zig (needed) | LGPL-2.0-or-later, with its own duties for static linking |
+| ebook-zig (`ebookrender` only) | GPL-2.0-or-later: a program using that module falls under the GPL |
+| z2d | MPL-2.0 |
+| zigimg | MIT |
+| stb_image | public domain or MIT |
+| OpenJPEG (when built in) | BSD-2-Clause; ship its notice |
