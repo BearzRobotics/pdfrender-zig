@@ -6,7 +6,7 @@ says. No cairo, GLib or GTK: paths are rasterized with z2d. LGPL-2.1-or-later wi
 Started as a copy of [dkde](https://github.com/BearzRobotics/dkde)'s PDF renderer. Needs Zig 0.17.1.
 
 ```sh
-zig fetch --save=pdfrender https://github.com/BearzRobotics/pdfrender-zig/releases/download/v0.2.0/pdfrender-0.2.0.tar.gz
+zig fetch --save=pdfrender https://github.com/BearzRobotics/pdfrender-zig/releases/download/v0.3.0-rc.3/pdfrender-0.3.0-rc.3.tar.gz
 ```
 
 A program that also imports pdf-zig itself should pin the same pdf-zig release as
@@ -48,6 +48,10 @@ The result is `surface.pixels`: `surface.w * surface.h` values, rows top down wi
 Annotations (highlights, notes, stamps, form field contents) are drawn with the page. A viewer
 that draws them itself calls `renderPageWith(..., .{ .annotations = false })`.
 
+With pdf-zig 0.12.0 (0.3.0-rc.3) triangle-mesh shadings, transparency groups with soft masks and
+clipping to text are drawn too. Groups are drawn into layers of their own, within a pixel budget
+per page.
+
 For a `.otf` file: `render.cff.tableOfSfnt` and `render.cff.Font.parse` give the outlines,
 `truetype.Font.parseMetrics` the character map and widths.
 
@@ -86,7 +90,7 @@ read here). Liberation Sans, Serif and Mono are the usual choice on Linux.
 ## Ebooks (0.3.0 release candidate)
 
 ```sh
-zig fetch --save=pdfrender https://github.com/BearzRobotics/pdfrender-zig/releases/download/v0.3.0-rc.2/pdfrender-0.3.0-rc.2.tar.gz
+zig fetch --save=pdfrender https://github.com/BearzRobotics/pdfrender-zig/releases/download/v0.3.0-rc.3/pdfrender-0.3.0-rc.3.tar.gz
 ```
 
 The `ebookrender` module lays out and draws what [ebook-zig](https://github.com/BearzRobotics/ebook-zig)
@@ -132,7 +136,7 @@ The exception covers this package only. What a program links with it keeps its o
 
 | Part | Licence |
 |---|---|
-| pdf-zig (needed) | LGPL-2.0-or-later, with its own duties for static linking |
+| pdf-zig (needed) | LGPL-2.1-or-later with the Simple Library Usage exception, from 0.12.0: a program using it must say so prominently |
 | ebook-zig (`ebookrender` only) | LGPL-2.1-or-later with a linking exception, from 0.1.0-rc.5 |
 | z2d | MPL-2.0 |
 | zigimg | MIT |

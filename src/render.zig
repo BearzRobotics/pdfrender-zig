@@ -353,6 +353,12 @@ const CairoSink = struct {
 
 const max_nesting = 8;
 
+/// Groups deeper than this are drawn without a layer.
+const max_group_depth = 24;
+/// What one page may spend on layers for groups, soft masks and mesh shadings,
+/// and on filling mesh triangles.
+const max_layer_pixels: u64 = 1 << 29;
+
 const Draw = struct {
     doc: *Document,
     gpa: std.mem.Allocator,
@@ -362,6 +368,7 @@ const Draw = struct {
     /// Default user space to device pixels: `base` of the display list, then the scale.
     device: display.Matrix,
     nesting: u8 = 0,
+    groups: u8 = 0,
     /// What the page has used, shared with the cells drawn inside it.
     work: *Work,
 };
@@ -372,6 +379,14 @@ const Draw = struct {
 const Work = struct {
     cells: u32 = 0,
     pixels: u64 = 0,
+    layers: u64 = 0,
+
+    /// Whether the page may use `n` more pixels of layers or mesh filling.
+    fn spend(self: *Work, n: u64) bool {
+        if (self.layers + n > max_layer_pixels) return false;
+        self.layers += n;
+        return true;
+    }
 };
 const max_cells = 400;
 const max_cell_pixels: u64 = 1 << 28;
@@ -430,6 +445,17 @@ fn setPaint(d: *Draw, cr: *cairo.Context, paint: display.Paint, alpha: f64) bool
         },
         .none => return false,
         .shading => |s| {
+            if (s.shading.kind == .mesh) {
+                // The mesh as a picture the size of what can be seen, as the source.
+                const layer = meshLayer(d, cr, s.shading, s.matrix.mul(d.device), s.shading.background) orelse return false;
+                defer layer.surface.destroy();
+                var cur: cairo.Matrix = undefined;
+                cr.getMatrix(&cur);
+                setIdentity(cr);
+                cr.setSourceSurface(layer.surface, layer.x, layer.y);
+                cr.setMatrix(&cur);
+                return true;
+            }
             const pat = gradient(s.shading) orelse return false;
             defer pat.destroy();
             anchor(cr, pat, s.matrix.mul(d.device));
@@ -454,6 +480,7 @@ fn gradient(sh: display.Shading) ?*cairo.Pattern {
     const pat = switch (sh.kind) {
         .axial => cairo.Pattern.linearCreate(c[0], c[1], c[2], c[3]),
         .radial => cairo.Pattern.radialCreate(c[0], c[1], c[2], c[3], c[4], c[5]),
+        .mesh => return null,
     };
     for (sh.stops) |s| pat.gradientAddColorStopRgba(s.offset, s.color.r, s.color.g, s.color.b, 1);
     pat.setExtend(if (sh.extend_start or sh.extend_end) .pad else .none);
@@ -489,7 +516,7 @@ fn setTiling(d: *Draw, cr: *cairo.Context, t: display.Tiling) bool {
     cell.translate(0, fh);
     cell.scale(fw / @abs(xs), -fh / @abs(ys));
     cell.translate(-t.bbox[0], -t.bbox[1]);
-    var inner: Draw = .{ .doc = d.doc, .gpa = d.gpa, .diag = d.diag, .scale = 1, .device = .identity, .nesting = d.nesting + 1, .work = d.work };
+    var inner: Draw = .{ .doc = d.doc, .gpa = d.gpa, .diag = d.diag, .scale = 1, .device = deviceMatrix(cell), .nesting = d.nesting + 1, .work = d.work };
     drawCommands(&inner, cell, t.cell.commands);
     surface.flush();
 
@@ -505,7 +532,8 @@ fn setTiling(d: *Draw, cr: *cairo.Context, t: display.Tiling) bool {
 
 fn drawCommands(d: *Draw, cr: *cairo.Context, cmds: []const display.Command) void {
     var saves: usize = 0;
-    for (cmds) |cmd| switch (cmd) {
+    var i: usize = 0;
+    while (i < cmds.len) : (i += 1) switch (cmds[i]) {
         .save => {
             cr.save();
             saves += 1;
@@ -531,20 +559,376 @@ fn drawCommands(d: *Draw, cr: *cairo.Context, cmds: []const display.Command) voi
             }
             cr.clip();
         },
+        .clip_text => |c| clipText(d, cr, c),
+        .begin_group => |g| {
+            const end = groupEnd(cmds, i);
+            drawGroup(d, cr, g, cmds[i + 1 .. end]);
+            i = end;
+        },
+        // One with no beginning.
+        .end_group => {},
         .fill => |f| drawFill(d, cr, f),
         .stroke => |s| drawStroke(d, cr, s),
         .text => |t| drawText(d, cr, t),
         .image => |im| drawImage(d, cr, im),
-        .shading => |s| {
-            const pat = gradient(s.shading) orelse continue;
-            defer pat.destroy();
-            cr.save();
-            defer cr.restore();
-            anchor(cr, pat, s.ctm.mul(d.device));
-            cr.paintWithAlpha(s.alpha);
-        },
+        .shading => |s| drawShading(d, cr, s),
     };
     while (saves > 0) : (saves -= 1) cr.restore();
+}
+
+fn drawShading(d: *Draw, cr: *cairo.Context, s: display.ShadingFill) void {
+    cr.save();
+    defer cr.restore();
+    if (s.shading.kind == .mesh) {
+        const layer = meshLayer(d, cr, s.shading, s.ctm.mul(d.device), null) orelse return;
+        defer layer.surface.destroy();
+        setIdentity(cr);
+        cr.setSourceSurface(layer.surface, layer.x, layer.y);
+    } else {
+        const pat = gradient(s.shading) orelse return;
+        defer pat.destroy();
+        anchor(cr, pat, s.ctm.mul(d.device));
+    }
+    cr.setOperator(operatorOf(s.blend));
+    cr.paintWithAlpha(s.alpha);
+}
+
+// ---- layers: groups, soft masks, mesh shadings --------------------------------------------
+
+fn setIdentity(cr: *cairo.Context) void {
+    var m: cairo.Matrix = undefined;
+    m.init(1, 0, 0, 1, 0, 0);
+    cr.setMatrix(&m);
+}
+
+fn deviceMatrix(cr: *cairo.Context) display.Matrix {
+    var m: cairo.Matrix = undefined;
+    cr.getMatrix(&m);
+    return .{ .a = m.xx, .b = m.yx, .c = m.xy, .d = m.yy, .e = m.x0, .f = m.y0 };
+}
+
+/// A rectangle of the units a context draws in with no matrix set.
+const Area = struct {
+    x0: f64 = std.math.inf(f64),
+    y0: f64 = std.math.inf(f64),
+    x1: f64 = -std.math.inf(f64),
+    y1: f64 = -std.math.inf(f64),
+
+    fn add(self: *Area, m: display.Matrix, x: f64, y: f64) void {
+        const px = m.a * x + m.c * y + m.e;
+        const py = m.b * x + m.d * y + m.f;
+        self.x0 = @min(self.x0, px);
+        self.y0 = @min(self.y0, py);
+        self.x1 = @max(self.x1, px);
+        self.y1 = @max(self.y1, py);
+    }
+
+    fn rect(self: *Area, m: display.Matrix, x0: f64, y0: f64, x1: f64, y1: f64) void {
+        self.add(m, x0, y0);
+        self.add(m, x1, y0);
+        self.add(m, x0, y1);
+        self.add(m, x1, y1);
+    }
+
+    fn grow(self: *Area, other: Area, by: f64) void {
+        if (other.x0 > other.x1) return;
+        self.x0 = @min(self.x0, other.x0 - by);
+        self.y0 = @min(self.y0, other.y0 - by);
+        self.x1 = @max(self.x1, other.x1 + by);
+        self.y1 = @max(self.y1, other.y1 + by);
+    }
+};
+
+/// What the clip lets through.
+fn clipArea(cr: *cairo.Context) Area {
+    cr.save();
+    defer cr.restore();
+    setIdentity(cr);
+    var a: Area = .{};
+    cr.clipExtents(&a.x0, &a.y0, &a.x1, &a.y1);
+    return a;
+}
+
+/// Roughly where `cmds` can paint: never smaller than the truth, as far as is
+/// cheap to tell. Null when that is anywhere.
+fn paintedArea(d: *const Draw, cmds: []const display.Command, depth: u8) ?Area {
+    if (depth > max_group_depth) return null;
+    var all: Area = .{};
+    for (cmds) |cmd| switch (cmd) {
+        .fill => |f| all.grow(pathArea(f.ctm.mul(d.device), f.path), 2),
+        .stroke => |s| {
+            const m = s.ctm.mul(d.device);
+            const stretch = @sqrt(m.a * m.a + m.b * m.b + m.c * m.c + m.d * m.d);
+            all.grow(pathArea(m, s.path), s.style.width * stretch * @max(1.5, s.style.miter_limit) + 2);
+        },
+        .image => |im| {
+            var a: Area = .{};
+            a.rect(im.ctm.mul(d.device), 0, 0, 1, 1);
+            all.grow(a, 2);
+        },
+        .text => |t| {
+            const m = t.tm.mul(t.ctm).mul(d.device);
+            const em = @abs(t.size) * @max(1, @abs(t.h_scale)) * 2;
+            var a: Area = .{};
+            for (t.glyphs) |g| a.rect(m, g.x - em, g.y + t.rise - em, g.x + em, g.y + t.rise + em);
+            all.grow(a, 2);
+        },
+        .shading => return null,
+        else => {},
+    };
+    return all;
+}
+
+fn pathArea(m: display.Matrix, path: display.Path) Area {
+    var a: Area = .{};
+    for (path) |s| switch (s) {
+        .move => |p| a.add(m, p.x, p.y),
+        .line => |p| a.add(m, p.x, p.y),
+        .curve => |c| {
+            a.add(m, c.c1.x, c.c1.y);
+            a.add(m, c.c2.x, c.c2.y);
+            a.add(m, c.p.x, c.p.y);
+        },
+        .close => {},
+    };
+    return a;
+}
+
+/// An image covering part of what is being drawn on, at its resolution.
+const Layer = struct {
+    surface: *cairo.Surface,
+    /// Where its top-left corner goes.
+    x: f64,
+    y: f64,
+    /// Its size in pixels, and how many of them make one unit.
+    w: usize,
+    h: usize,
+    sx: f64,
+    sy: f64,
+
+    /// Pixel rows; null when there is no image.
+    fn row(self: Layer, y: usize) ?[]u32 {
+        const data = self.surface.imageGetData() orelse return null;
+        const stride: usize = @intCast(self.surface.imageGetStride());
+        const bytes = data[y * stride ..][0 .. self.w * 4];
+        return @alignCast(std.mem.bytesAsSlice(u32, bytes));
+    }
+};
+
+/// A transparent layer over the part of `area` the clip lets through. Null
+/// when that is nothing, or more than the page may spend.
+fn newLayer(d: *Draw, cr: *cairo.Context, area: ?Area) ?Layer {
+    var a = clipArea(cr);
+    if (area) |w| a = .{ .x0 = @max(a.x0, w.x0), .y0 = @max(a.y0, w.y0), .x1 = @min(a.x1, w.x1), .y1 = @min(a.y1, w.y1) };
+    var sx: f64 = 1;
+    var sy: f64 = 1;
+    cr.getTarget().getDeviceScale(&sx, &sy);
+    // Whole pixels of the target.
+    const x0 = @floor(a.x0 * sx);
+    const y0 = @floor(a.y0 * sy);
+    const w = @ceil(a.x1 * sx) - x0;
+    const h = @ceil(a.y1 * sy) - y0;
+    if (!(w >= 1) or !(h >= 1)) return null;
+    if (w > 32767 or h > 32767 or !d.work.spend(@intFromFloat(w * h))) {
+        d.diag.note("omit-work-limit", "");
+        return null;
+    }
+    const surface = cairo.Surface.imageCreate(.argb32, @intFromFloat(w), @intFromFloat(h));
+    surface.setDeviceScale(sx, sy);
+    if (surface.imageGetData() == null) {
+        surface.destroy();
+        return null;
+    }
+    return .{ .surface = surface, .x = x0 / sx, .y = y0 / sy, .w = @intFromFloat(w), .h = @intFromFloat(h), .sx = sx, .sy = sy };
+}
+
+/// Draws `cmds` into `layer` where they would fall on `cr`.
+fn drawIntoLayer(d: *Draw, cr: *cairo.Context, layer: Layer, cmds: []const display.Command) void {
+    const inner_cr = cairo.Context.create(layer.surface);
+    defer inner_cr.destroy();
+    var m: cairo.Matrix = undefined;
+    cr.getMatrix(&m);
+    m.x0 -= layer.x;
+    m.y0 -= layer.y;
+    inner_cr.setMatrix(&m);
+    var inner = d.*;
+    inner.device.e -= layer.x;
+    inner.device.f -= layer.y;
+    inner.groups += 1;
+    drawCommands(&inner, inner_cr, cmds);
+    layer.surface.flush();
+}
+
+/// The index of the `end_group` that closes the group begun at `begin`, or the
+/// end of the list.
+fn groupEnd(cmds: []const display.Command, begin: usize) usize {
+    var depth: usize = 0;
+    var i = begin + 1;
+    while (i < cmds.len) : (i += 1) switch (cmds[i]) {
+        .begin_group => depth += 1,
+        .end_group => {
+            if (depth == 0) return i;
+            depth -= 1;
+        },
+        else => {},
+    };
+    return cmds.len;
+}
+
+/// A transparency group (11.4): drawn apart, then painted once with its alpha,
+/// blend mode and soft mask. Knockout is not followed.
+fn drawGroup(d: *Draw, cr: *cairo.Context, g: display.Group, cmds: []const display.Command) void {
+    const op = operatorOf(g.blend);
+    // A group that is not isolated, painted as it is, is its contents.
+    const plain = !g.isolated and g.alpha >= 1 and op == .over and g.mask == null;
+    if (plain or d.groups >= max_group_depth) {
+        cr.save();
+        defer cr.restore();
+        return drawCommands(d, cr, cmds);
+    }
+    const area = paintedArea(d, cmds, 0);
+    const layer = newLayer(d, cr, area) orelse return;
+    defer layer.surface.destroy();
+    // Not isolated: it starts with what is below. Painted back with `over`,
+    // that gives the right result where what is below is opaque, as a page is.
+    if (!g.isolated and op == .over) copyBelow(cr, layer);
+    drawIntoLayer(d, cr, layer, cmds);
+    if (g.mask) |mask| applyMask(d, cr, layer, mask);
+
+    cr.save();
+    defer cr.restore();
+    setIdentity(cr);
+    cr.setSourceSurface(layer.surface, layer.x, layer.y);
+    cr.setOperator(op);
+    cr.paintWithAlpha(std.math.clamp(g.alpha, 0, 1));
+}
+
+/// Copies the pixels under `layer` into it, where the target is an image.
+fn copyBelow(cr: *cairo.Context, layer: Layer) void {
+    const target = cr.getTarget();
+    target.flush();
+    const data = target.imageGetData() orelse return;
+    const stride: usize = @intCast(target.imageGetStride());
+    const x0: i64 = @intFromFloat(@round(layer.x * layer.sx));
+    const y0: i64 = @intFromFloat(@round(layer.y * layer.sy));
+    // The target's size is not asked for: what the clip lets through is inside it.
+    const clip = clipArea(cr);
+    const right: i64 = @intFromFloat(@floor(clip.x1 * layer.sx));
+    const bottom: i64 = @intFromFloat(@floor(clip.y1 * layer.sy));
+    for (0..layer.h) |y| {
+        const ty = y0 + @as(i64, @intCast(y));
+        if (ty < 0 or ty >= bottom or x0 < 0 or x0 >= right) continue;
+        const n: usize = @min(layer.w, @as(usize, @intCast(right - x0)));
+        const out = layer.row(y) orelse return;
+        const from = data[@as(usize, @intCast(ty)) * stride + @as(usize, @intCast(x0)) * 4 ..][0 .. n * 4];
+        @memcpy(std.mem.sliceAsBytes(out[0..n]), from);
+    }
+    layer.surface.markDirty();
+}
+
+/// Multiplies `layer` by the values of a soft mask drawn over the same place.
+fn applyMask(d: *Draw, cr: *cairo.Context, layer: Layer, mask: *const display.SoftMask) void {
+    const drawn = newLayer(d, cr, .{ .x0 = layer.x, .y0 = layer.y, .x1 = layer.x + @as(f64, @floatFromInt(layer.w)) / layer.sx, .y1 = layer.y + @as(f64, @floatFromInt(layer.h)) / layer.sy }) orelse return;
+    defer drawn.surface.destroy();
+    if (mask.kind == .luminosity) {
+        const fill = cairo.Context.create(drawn.surface);
+        defer fill.destroy();
+        fill.setSourceRgb(mask.backdrop.r, mask.backdrop.g, mask.backdrop.b);
+        fill.paint();
+    }
+    drawIntoLayer(d, cr, drawn, mask.commands);
+
+    var table: [256]u8 = undefined;
+    for (&table, 0..) |*out, v| {
+        const through: f64 = if (mask.transfer) |t| t[v] else @as(f64, @floatFromInt(v)) / 255.0;
+        out.* = @intFromFloat(std.math.clamp(through, 0, 1) * 255 + 0.5);
+    }
+    layer.surface.flush();
+    for (0..@min(layer.h, drawn.h)) |y| {
+        const out = layer.row(y) orelse return;
+        const values = drawn.row(y) orelse return;
+        for (out[0..@min(layer.w, drawn.w)], values[0..@min(layer.w, drawn.w)]) |*px, m| {
+            const v: u32 = switch (mask.kind) {
+                .alpha => m >> 24,
+                .luminosity => (((m >> 16) & 255) * 77 + ((m >> 8) & 255) * 151 + (m & 255) * 28) >> 8,
+            };
+            const k: u32 = table[@min(v, 255)];
+            if (k == 255) continue;
+            // Premultiplied: every channel by the same.
+            var scaled: u32 = 0;
+            inline for (.{ 24, 16, 8, 0 }) |shift| scaled |= ((((px.* >> shift) & 255) * k + 127) / 255) << shift;
+            px.* = scaled;
+        }
+    }
+    layer.surface.markDirty();
+}
+
+/// A mesh shading as a picture of what the clip lets through: `to_device`
+/// takes its points to where they are drawn. Pixels are given by their
+/// centres, without smoothing, so that neighbouring triangles leave no seam.
+fn meshLayer(d: *Draw, cr: *cairo.Context, sh: display.Shading, to_device: display.Matrix, background: ?pdf.color.Rgb) ?Layer {
+    var area: ?Area = null;
+    if (background == null) {
+        var a: Area = .{};
+        for (sh.triangles) |t| for (t) |v| a.add(to_device, v.p.x, v.p.y);
+        area = a;
+    }
+    const layer = newLayer(d, cr, area) orelse return null;
+    if (background) |b| {
+        const color = 0xFF000000 | (channel(b.r) << 16) | (channel(b.g) << 8) | channel(b.b);
+        for (0..layer.h) |y| @memset(layer.row(y).?, color);
+    }
+    for (sh.triangles) |t| {
+        if (!fillTriangle(d, layer, to_device, t)) {
+            d.diag.note("omit-work-limit", "");
+            break;
+        }
+    }
+    layer.surface.markDirty();
+    return layer;
+}
+
+fn channel(v: f64) u32 {
+    return @intFromFloat(std.math.clamp(v, 0, 1) * 255 + 0.5);
+}
+
+/// False when the page has no work left for it.
+fn fillTriangle(d: *Draw, layer: Layer, m: display.Matrix, t: display.Triangle) bool {
+    var x: [3]f64 = undefined;
+    var y: [3]f64 = undefined;
+    for (t, 0..) |v, i| {
+        x[i] = (m.a * v.p.x + m.c * v.p.y + m.e - layer.x) * layer.sx;
+        y[i] = (m.b * v.p.x + m.d * v.p.y + m.f - layer.y) * layer.sy;
+        if (!std.math.isFinite(x[i]) or !std.math.isFinite(y[i])) return true;
+    }
+    const area = (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]);
+    if (@abs(area) < 1e-9) return true;
+    const w: f64 = @floatFromInt(layer.w);
+    const h: f64 = @floatFromInt(layer.h);
+    const left: usize = @intFromFloat(std.math.clamp(@floor(@min(x[0], x[1], x[2])), 0, w));
+    const right: usize = @intFromFloat(std.math.clamp(@ceil(@max(x[0], x[1], x[2])), 0, w));
+    const top: usize = @intFromFloat(std.math.clamp(@floor(@min(y[0], y[1], y[2])), 0, h));
+    const bottom: usize = @intFromFloat(std.math.clamp(@ceil(@max(y[0], y[1], y[2])), 0, h));
+    // A little more than its box, so that triangles with none of it still cost.
+    if (!d.work.spend(@as(u64, right - left) * (bottom - top) + 16)) return false;
+    // A hair outside an edge still counts: the neighbour's rounding must not leave a gap.
+    const slack = -1e-6;
+    for (top..bottom) |py| {
+        const row = layer.row(py) orelse return true;
+        const cy = @as(f64, @floatFromInt(py)) + 0.5;
+        for (left..right) |px| {
+            const cx = @as(f64, @floatFromInt(px)) + 0.5;
+            const w0 = ((x[1] - cx) * (y[2] - cy) - (x[2] - cx) * (y[1] - cy)) / area;
+            const w1 = ((x[2] - cx) * (y[0] - cy) - (x[0] - cx) * (y[2] - cy)) / area;
+            const w2 = 1 - w0 - w1;
+            if (w0 < slack or w1 < slack or w2 < slack) continue;
+            const r = channel(w0 * t[0].color.r + w1 * t[1].color.r + w2 * t[2].color.r);
+            const g = channel(w0 * t[0].color.g + w1 * t[1].color.g + w2 * t[2].color.g);
+            const b = channel(w0 * t[0].color.b + w1 * t[1].color.b + w2 * t[2].color.b);
+            row[px] = 0xFF000000 | (r << 16) | (g << 8) | b;
+        }
+    }
+    return true;
 }
 
 /// Whether cairo can use `m`. One it cannot (all zeros, not a number) puts the
@@ -631,43 +1015,99 @@ fn drawText(d: *Draw, cr: *cairo.Context, t: display.Text) void {
     const stroke_only = t.mode == 1 or t.mode == 5;
     for (t.glyphs) |g| {
         cr.save();
-        cr.translate(g.x, t.rise);
-        // Glyphs are drawn y-down, the page is y-up.
-        cr.scale(t.h_scale, -1);
-        cr.selectFontFace(switch (r.family) {
-            .sans => "sans-serif",
-            .serif => "serif",
-            .mono => "monospace",
-        }, if (r.italic) .italic else .normal, if (r.bold) .bold else .normal);
-        cr.setFontSize(t.size);
-
-        var drew = false;
+        defer cr.restore();
+        placeGlyph(cr, t, r, g);
+        var z: [64]u8 = undefined;
         if (r.prog) |prog| {
             if (glyphFor(r, prog, g)) |gid| {
-                const upm = prog.unitsPerEm();
-                // Outlines are y up like text space: undo the flip, scale em to size.
-                cr.scale(1, -1);
-                cr.scale(t.size / upm, t.size / upm);
-                var sink: CairoSink = .{ .cr = cr };
                 cr.newPath();
-                prog.outline(gid, &sink);
+                const upm = outlineGlyph(cr, t, prog, gid);
                 if (stroke_only) {
                     cr.setLineWidth(upm / 40.0);
                     cr.stroke();
                 } else cr.fill();
-                drew = true;
+                continue;
             }
         }
-        if (!drew and g.text.len > 0 and g.text[0] > 0x20) {
-            var z: [64]u8 = undefined;
-            const n = @min(g.text.len, z.len - 1);
-            @memcpy(z[0..n], g.text[0..n]);
-            z[n] = 0;
+        if (substitute(&z, g)) |text| {
             cr.moveTo(0, 0);
-            cr.showText(@ptrCast(&z));
+            cr.showText(text);
         }
-        cr.restore();
     }
+}
+
+/// From text space to the glyph's own, y down, with the stand-in font chosen.
+fn placeGlyph(cr: *cairo.Context, t: display.Text, r: *const RFont, g: display.Glyph) void {
+    cr.translate(g.x, g.y + t.rise);
+    // Glyphs are drawn y-down, the page is y-up.
+    cr.scale(t.h_scale, -1);
+    cr.selectFontFace(switch (r.family) {
+        .sans => "sans-serif",
+        .serif => "serif",
+        .mono => "monospace",
+    }, if (r.italic) .italic else .normal, if (r.bold) .bold else .normal);
+    cr.setFontSize(t.size);
+}
+
+/// Adds an embedded font's glyph to the path; returns its units per em.
+fn outlineGlyph(cr: *cairo.Context, t: display.Text, prog: Program, gid: u16) f64 {
+    const upm = prog.unitsPerEm();
+    // Outlines are y up like text space: undo the flip, scale em to size.
+    cr.scale(1, -1);
+    cr.scale(t.size / upm, t.size / upm);
+    var sink: CairoSink = .{ .cr = cr };
+    prog.outline(gid, &sink);
+    return upm;
+}
+
+/// The text to draw in a system font for a glyph the file has no outline for.
+fn substitute(buf: *[64]u8, g: display.Glyph) ?[*:0]const u8 {
+    if (g.text.len == 0 or g.text[0] <= 0x20) return null;
+    const n = @min(g.text.len, buf.len - 1);
+    @memcpy(buf[0..n], g.text[0..n]);
+    buf[n] = 0;
+    return @ptrCast(buf);
+}
+
+/// Clips to the shapes of the glyphs of a text object (modes 4 to 7), until
+/// the state is restored. Nothing is clipped when none has a shape.
+fn clipText(d: *Draw, cr: *cairo.Context, c: display.ClipText) void {
+    var before: cairo.Matrix = undefined;
+    cr.getMatrix(&before);
+    cr.newPath();
+    for (c.runs) |t| {
+        if (t.font.subtype == .type3) continue;
+        var ctm = cm(t.ctm);
+        var tm = cm(t.tm);
+        if (!usable(ctm) or !usable(tm) or !std.math.isFinite(t.h_scale) or t.h_scale == 0 or !std.math.isFinite(t.size) or t.size == 0 or !std.math.isFinite(t.rise)) continue;
+        const r = rfont(d, t.font);
+        for (t.glyphs) |g| {
+            cr.setMatrix(&before);
+            cr.transform(&ctm);
+            cr.transform(&tm);
+            placeGlyph(cr, t, r, g);
+            var z: [64]u8 = undefined;
+            if (r.prog) |prog| {
+                if (glyphFor(r, prog, g)) |gid| {
+                    _ = outlineGlyph(cr, t, prog, gid);
+                    continue;
+                }
+            }
+            if (substitute(&z, g)) |text| {
+                cr.moveTo(0, 0);
+                cr.textPath(text);
+            }
+        }
+    }
+    cr.setMatrix(&before);
+    var x0: f64 = 0;
+    var y0: f64 = 0;
+    var x1: f64 = 0;
+    var y1: f64 = 0;
+    cr.fillExtents(&x0, &y0, &x1, &y1);
+    if (!(x1 > x0 and y1 > y0)) return cr.newPath();
+    cr.setFillRule(.winding);
+    cr.clip();
 }
 
 // ---- images -------------------------------------------------------------------------------
@@ -1083,7 +1523,8 @@ pub fn renderPageWith(allocator: std.mem.Allocator, doc: *Document, index: usize
     cr.setSourceRgb(0, 0, 0);
     cr.setLineWidth(1);
     var work: Work = .{};
-    var d: Draw = .{ .doc = doc, .gpa = allocator, .diag = diag, .scale = scale, .device = dl.base.mul(display.Matrix.scale(scale, scale)), .work = &work };
+    // The caller's own transform included: patterns and layers are placed by it.
+    var d: Draw = .{ .doc = doc, .gpa = allocator, .diag = diag, .scale = scale, .device = deviceMatrix(cr), .work = &work };
     drawCommands(&d, cr, dl.commands);
 }
 
@@ -1199,10 +1640,9 @@ test "a line of width 0 is drawn, one pixel wide" {
 
 test "content the library leaves out is reported" {
     const a = std.testing.allocator;
-    // A function-based shading (type 1), which the library skips.
+    // A mesh shading with none of its data, which cannot be read.
     const bytes = try buildPdf(a, "q /S1 sh Q", "/Shading << /S1 6 0 R >>", 0, &.{
-        .{ .dict = "<< /ShadingType 1 /ColorSpace /DeviceGray /Domain [0 1 0 1] /Function 7 0 R >>" },
-        .{ .dict = "/FunctionType 4 /Domain [0 1 0 1] /Range [0 1]", .stream = "{ pop }" },
+        .{ .dict = "<< /ShadingType 7 /ColorSpace /DeviceGray >>" },
     });
     defer a.free(bytes);
     var diag = Diag.init(a);
@@ -1401,4 +1841,109 @@ test "annotations are drawn, and can be left out" {
             try std.testing.expectEqual(white, pixel(surface, 280, 100));
         }
     }
+}
+
+test "a mesh shading is filled with the colours of its corners" {
+    const a = std.testing.allocator;
+    // Two triangles that together cover the page: red at the left, blue at the right.
+    const bytes = try buildPdf(a, "/S1 sh", "/Shading << /S1 6 0 R >>", 0, &.{
+        .{
+            .dict = "/ShadingType 4 /ColorSpace /DeviceRGB /BitsPerFlag 8 /BitsPerCoordinate 8 /BitsPerComponent 8 /Decode [0 200 0 100 0 1 0 1 0 1] /Filter /ASCIIHexDecode",
+            .stream = "00 0000 FF0000 00 FF00 0000FF 00 00FF FF0000 01 FFFF 0000FF>",
+        },
+    });
+    defer a.free(bytes);
+    var diag = Diag.init(a);
+    diag.verbose = false;
+    defer diag.deinit();
+    const surface = try renderTest(a, bytes, &diag, 400, 200);
+    defer surface.destroy();
+    savePng(surface, "mesh");
+    try std.testing.expectEqual(@as(u32, 0), diag.total());
+    const left = pixel(surface, 10, 100);
+    const right = pixel(surface, 389, 100);
+    try std.testing.expect(left[0] > 230 and left[2] < 30);
+    try std.testing.expect(right[0] < 30 and right[2] > 230);
+    // No seam where the two triangles meet, along the diagonal.
+    for (1..199) |y| {
+        const p = pixel(surface, 400 - 2 * y, y);
+        try std.testing.expect(p[1] < 10);
+    }
+}
+
+test "a transparency group is painted once, with its alpha" {
+    const a = std.testing.allocator;
+    // Two black squares that overlap, in a group painted at half strength.
+    const bytes = try buildPdf(a, "/G gs /X Do", "/ExtGState << /G << /ca 0.5 >> >> /XObject << /X 6 0 R >>", 0, &.{
+        .{ .dict = "/Type /XObject /Subtype /Form /BBox [0 0 200 100] /Group << /S /Transparency >>", .stream = "0 g 10 10 60 60 re f 40 10 60 60 re f" },
+    });
+    defer a.free(bytes);
+    var diag = Diag.init(a);
+    diag.verbose = false;
+    defer diag.deinit();
+    const surface = try renderTest(a, bytes, &diag, 400, 200);
+    defer surface.destroy();
+    savePng(surface, "group");
+    const once = pixel(surface, 40, 120);
+    const both = pixel(surface, 100, 120);
+    try std.testing.expect(once[0] > 115 and once[0] < 140);
+    try std.testing.expectEqual(once[0], both[0]);
+    try std.testing.expect(pixel(surface, 300, 120)[0] > 250);
+}
+
+test "a soft mask hides what is under its black parts" {
+    const a = std.testing.allocator;
+    // The mask is white over the left half of the page and black (its backdrop) elsewhere.
+    const bytes = try buildPdf(a, "/G gs 0 g 0 0 200 100 re f", "/ExtGState << /G << /SMask << /S /Luminosity /G 6 0 R >> >> >>", 0, &.{
+        .{ .dict = "/Type /XObject /Subtype /Form /BBox [0 0 200 100] /Group << /S /Transparency /CS /DeviceGray >>", .stream = "1 g 0 0 100 100 re f" },
+    });
+    defer a.free(bytes);
+    var diag = Diag.init(a);
+    diag.verbose = false;
+    defer diag.deinit();
+    const surface = try renderTest(a, bytes, &diag, 400, 200);
+    defer surface.destroy();
+    savePng(surface, "softmask");
+    try std.testing.expect(pixel(surface, 100, 100)[0] < 10);
+    try std.testing.expect(pixel(surface, 300, 100)[0] > 245);
+}
+
+test "text can clip what is painted after it" {
+    // The page's font is not embedded, so the canvas needs one handed to it.
+    if (@hasDecl(cairo, "font_loader")) {
+        const Loader = struct {
+            var data: ?[]const u8 = null;
+            fn load(_: cairo.FontFamily, _: bool, _: bool) ?[]const u8 {
+                return data;
+            }
+        };
+        const io = std.Io.Threaded.global_single_threaded.io();
+        Loader.data = std.Io.Dir.cwd().readFileAlloc(io, "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", std.testing.allocator, .limited(1 << 24)) catch return error.SkipZigTest;
+        cairo.font_loader = Loader.load;
+        defer {
+            cairo.font_loader = null;
+            std.testing.allocator.free(Loader.data.?);
+        }
+        return textClips();
+    }
+    return textClips();
+}
+
+fn textClips() !void {
+    const a = std.testing.allocator;
+    const bytes = try buildPdf(a, "BT /F1 90 Tf 7 Tr 10 20 Td (H) Tj ET 0 g 0 0 200 100 re f", "", 0, &.{});
+    defer a.free(bytes);
+    var diag = Diag.init(a);
+    diag.verbose = false;
+    defer diag.deinit();
+    const surface = try renderTest(a, bytes, &diag, 400, 200);
+    defer surface.destroy();
+    savePng(surface, "textclip");
+    var inked: usize = 0;
+    for (0..200) |y| for (0..140) |x| {
+        if (pixel(surface, x, y)[0] < 100) inked += 1;
+    };
+    // Ink in the letter's shape, not all over its box; nothing beyond it.
+    try std.testing.expect(inked > 800 and inked < 140 * 200 / 2);
+    try std.testing.expect(pixel(surface, 300, 100)[0] > 250);
 }

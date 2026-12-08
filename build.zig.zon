@@ -1,13 +1,13 @@
 .{
     .name = .pdfrender,
     .fingerprint = 0x8ff3382c53e1a34e,
-    .version = "0.3.0-rc.2",
+    .version = "0.3.0-rc.3",
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
         // The same release that dkde pins, so that a program has one copy.
         .pdf = .{
-            .url = "https://github.com/BearzRobotics/pdf-zig/releases/download/v0.11.0/pdf-0.11.0.tar.gz",
-            .hash = "pdf-0.11.0-H1tZ4pXYQACgP0zH2KegVD_h1TAlo1tmc3jIHiyzyVUa",
+            .url = "https://github.com/BearzRobotics/pdf-zig/releases/download/v0.12.0/pdf-0.12.0.tar.gz",
+            .hash = "pdf-0.12.0-H1tZ4ua6RwBoY74pknnR9sah8Lt7W-JTawtmubxkB_i3",
         },
         // z2d (MPL-2.0): rasterizes paths.
         .z2d = .{

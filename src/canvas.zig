@@ -127,6 +127,14 @@ pub const Surface = struct {
         gpa.destroy(self);
     }
 
+    /// Pixels are pixels here: there is no device scale to set.
+    pub fn setDeviceScale(_: *Surface, _: f64, _: f64) void {}
+
+    pub fn getDeviceScale(_: *Surface, x: *f64, y: *f64) void {
+        x.* = 1;
+        y.* = 1;
+    }
+
     pub fn flush(_: *Surface) void {}
     pub fn markDirty(_: *Surface) void {}
 
@@ -553,6 +561,70 @@ pub const Context = struct {
         self.transform(&.{ .xx = x, .yx = 0, .xy = 0, .yy = y, .x0 = 0, .y0 = 0 });
     }
 
+    pub fn getTarget(self: *Context) *Surface {
+        return self.surface;
+    }
+
+    /// A rectangle, in user space, around what the clip lets through.
+    pub fn clipExtents(self: *Context, x1: *f64, y1: *f64, x2: *f64, y2: *f64) void {
+        const box = self.state.clip.box;
+        const inverse = self.state.matrix.inverse() orelse Matrix.identity;
+        var lo: [2]f64 = .{ 0, 0 };
+        var hi: [2]f64 = .{ 0, 0 };
+        if (!box.isEmpty()) {
+            const xs = [2]f64{ @floatFromInt(box.x0), @floatFromInt(box.x1) };
+            const ys = [2]f64{ @floatFromInt(box.y0), @floatFromInt(box.y1) };
+            lo = inverse.apply(xs[0], ys[0]);
+            hi = lo;
+            for (xs) |x| for (ys) |y| {
+                const p = inverse.apply(x, y);
+                lo = .{ @min(lo[0], p[0]), @min(lo[1], p[1]) };
+                hi = .{ @max(hi[0], p[0]), @max(hi[1], p[1]) };
+            };
+        }
+        x1.* = lo[0];
+        y1.* = lo[1];
+        x2.* = hi[0];
+        y2.* = hi[1];
+    }
+
+    /// A rectangle, in user space, around what filling the path would cover;
+    /// all zero when it has no line or curve.
+    pub fn fillExtents(self: *Context, x1: *f64, y1: *f64, x2: *f64, y2: *f64) void {
+        const inverse = self.state.matrix.inverse() orelse Matrix.identity;
+        var lo: [2]f64 = .{ far, far };
+        var hi: [2]f64 = .{ -far, -far };
+        var at: [2]f64 = .{ 0, 0 };
+        const see = struct {
+            fn point(l: *[2]f64, h: *[2]f64, m: Matrix, x: f64, y: f64) void {
+                const p = m.apply(x, y);
+                l.* = .{ @min(l[0], p[0]), @min(l[1], p[1]) };
+                h.* = .{ @max(h[0], p[0]), @max(h[1], p[1]) };
+            }
+        }.point;
+        for (self.path.items) |s| switch (s) {
+            .move => |p| at = p,
+            .line => |p| {
+                see(&lo, &hi, inverse, at[0], at[1]);
+                see(&lo, &hi, inverse, p[0], p[1]);
+                at = p;
+            },
+            .curve => |c| {
+                see(&lo, &hi, inverse, at[0], at[1]);
+                see(&lo, &hi, inverse, c[0], c[1]);
+                see(&lo, &hi, inverse, c[2], c[3]);
+                see(&lo, &hi, inverse, c[4], c[5]);
+                at = .{ c[4], c[5] };
+            },
+            .close => {},
+        };
+        const none = lo[0] > hi[0];
+        x1.* = if (none) 0 else lo[0];
+        y1.* = if (none) 0 else lo[1];
+        x2.* = if (none) 0 else hi[0];
+        y2.* = if (none) 0 else hi[1];
+    }
+
     pub fn userToDeviceDistance(self: *Context, dx: *f64, dy: *f64) void {
         const m = self.state.matrix;
         const x = m.xx * dx.* + m.xy * dy.*;
@@ -646,8 +718,10 @@ pub const Context = struct {
         const ox: f64 = @floatFromInt(box.x0);
         const oy: f64 = @floatFromInt(box.y0);
         var open = false;
-        for (self.path.items) |s| switch (s) {
+        for (self.path.items, 0..) |s, i| switch (s) {
             .move => |q| {
+                // A move that goes nowhere: z2d will not fill a path with one.
+                if (i + 1 == self.path.items.len or self.path.items[i + 1] == .move) continue;
                 if (open and close_all) try p.close(gpa);
                 try p.moveTo(gpa, q[0] - ox, q[1] - oy);
                 open = false;
@@ -1008,6 +1082,16 @@ pub const Context = struct {
 
     /// `text` at the origin, filled with the source, in a font from `font_loader`.
     pub fn showText(self: *Context, text: [*:0]const u8) void {
+        self.newPath();
+        self.textPath(text);
+        const rule = self.state.fill_rule;
+        self.state.fill_rule = .winding;
+        self.fill();
+        self.state.fill_rule = rule;
+    }
+
+    /// Adds the outlines `showText` would fill to the path.
+    pub fn textPath(self: *Context, text: [*:0]const u8) void {
         const loader = font_loader orelse return;
         const st = &self.state;
         const data = loader(st.font_family, st.bold, st.italic) orelse return;
@@ -1016,17 +1100,12 @@ pub const Context = struct {
         const k = st.font_size / @as(f64, @floatFromInt(font.units_per_em));
         var x: f64 = 0;
         var chars = (std.unicode.Utf8View.init(std.mem.span(text)) catch return).iterator();
-        self.newPath();
         while (chars.nextCodepoint()) |cp| {
             const gid = font.glyphForUnicode(cp) orelse continue;
             var sink: Glyph = .{ .cr = self, .x = x, .y = 0, .k = k };
             font.outline(gid, &sink) catch {};
             x += @as(f64, @floatFromInt(font.advance(gid))) * k;
         }
-        const rule = st.fill_rule;
-        st.fill_rule = .winding;
-        self.fill();
-        st.fill_rule = rule;
     }
 };
 
