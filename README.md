@@ -133,7 +133,7 @@ The exception covers this package only. What a program links with it keeps its o
 | Part | Licence |
 |---|---|
 | pdf-zig (needed) | LGPL-2.0-or-later, with its own duties for static linking |
-| ebook-zig (`ebookrender` only) | GPL-2.0-or-later: a program using that module falls under the GPL |
+| ebook-zig (`ebookrender` only) | LGPL-2.1-or-later with a linking exception, from 0.1.0-rc.5 |
 | z2d | MPL-2.0 |
 | zigimg | MIT |
 | stb_image | public domain or MIT |

@@ -25,8 +25,8 @@
         },
         // ebook-zig, for the ebookrender module only (-Debook=true).
         .ebook = .{
-            .url = "https://github.com/BearzRobotics/ebook-zig/releases/download/v0.1.0-rc.3/ebook-0.1.0-rc.3.tar.gz",
-            .hash = "ebook-0.1.0-rc.3-aK2GCXRDGgDXAB1h0nKP8925bN3_zLfXIok6aYX7sDTf",
+            .url = "https://github.com/BearzRobotics/ebook-zig/releases/download/v0.1.0-rc.5/ebook-0.1.0-rc.5.tar.gz",
+            .hash = "ebook-0.1.0-rc.5-aK2GCf8vGwCdK-Hfy6yVUev_GaNg_RMIsjvTW0Y0pA2Q",
             .lazy = true,
         },
     },
