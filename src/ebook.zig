@@ -13,7 +13,11 @@
 //!
 //! Limits: text runs left to right, one font for a run (the reader's serif,
 //! sans or fixed face: a book's own fonts are not used), no kerning, shaping or
-//! hyphenation, and table cells are only spaced apart. SVG pictures show their description.
+//! hyphenation, and table cells are only spaced apart. SVG pictures show their
+//! description. Upper and lower casing reaches the ASCII and Latin-1 letters.
+//!
+//! Notes the book hides are left off the pages: show one when its `noteref`
+//! link is followed (`Blocks.note`).
 //!
 //! Pictures are decoded as their page is drawn, in this process (zigimg's in a
 //! child of it except on Windows, stb_image's not): draw hostile books in a
@@ -30,6 +34,7 @@ pub const Block = ebook.blocks.Block;
 pub const Run = ebook.blocks.Run;
 pub const Link = ebook.blocks.Link;
 const Length = ebook.style.Length;
+const Transform = ebook.style.Transform;
 
 pub const Family = enum { serif, sans };
 
@@ -63,7 +68,7 @@ const max_kept_pixels = 8 * 1000 * 1000;
 /// A stretch measured and drawn in one call.
 const max_piece = 240;
 
-const Face = struct { mono: bool, sans: bool, bold: bool, italic: bool, size: f64 };
+const Face = struct { mono: bool, sans: bool, bold: bool, italic: bool, size: f64, transform: Transform = .none };
 
 /// A stretch of text on a line.
 const Piece = struct { x: f64, w: f64, start: u32, end: u32, block: u32, run: u32 };
@@ -145,7 +150,7 @@ pub const Layout = struct {
         for (l.itemsOf(page)) |item| switch (item.what) {
             .line => |line| for (l.pieces[line.first..][0..line.count], 0..) |piece, i| {
                 const run = l.blocks.blocks[piece.block].runs[piece.run];
-                const face = faceOf(l.options, run);
+                const face = pieceFace(l.options, run, l.blocks.text, piece.start);
                 const color = l.colorOf(run);
                 cr.setSourceRgb(color[0], color[1], color[2]);
                 showAt(cr, face, l.blocks.text[piece.start..piece.end], piece.x, line.baseline);
@@ -283,7 +288,7 @@ pub const Layout = struct {
         for (l.pieces[line.first..][0..line.count]) |piece| {
             if (x >= piece.x + piece.w) continue;
             if (x <= piece.x) return piece.start;
-            const face = faceOf(l.options, l.blocks.blocks[piece.block].runs[piece.run]);
+            const face = pieceFace(l.options, l.blocks.blocks[piece.block].runs[piece.run], l.blocks.text, piece.start);
             var at = piece.start;
             var left = piece.x;
             while (at < piece.end) {
@@ -309,7 +314,7 @@ pub const Layout = struct {
             var to: f64 = 0;
             for (l.pieces[line.first..][0..line.count]) |piece| {
                 if (piece.end <= start or piece.start >= end) continue;
-                const face = faceOf(l.options, l.blocks.blocks[piece.block].runs[piece.run]);
+                const face = pieceFace(l.options, l.blocks.blocks[piece.block].runs[piece.run], l.blocks.text, piece.start);
                 const a = if (start > piece.start) piece.x + measure(cr, face, l.blocks.text[piece.start..start]) else piece.x;
                 const b = if (end < piece.end) piece.x + measure(cr, face, l.blocks.text[piece.start..end]) else piece.x + piece.w;
                 if (from == null) from = a;
@@ -348,7 +353,35 @@ fn faceOf(options: Options, run: Run) Face {
         false
     else
         options.family == .sans;
-    return .{ .mono = mono, .sans = sans, .bold = run.bold, .italic = run.italic, .size = options.font_size * emSize(run.font_size) };
+    return .{ .mono = mono, .sans = sans, .bold = run.bold, .italic = run.italic, .size = options.font_size * emSize(run.font_size), .transform = run.transform };
+}
+
+/// The face of a stretch that begins at `start`: `capitalize` is only for a
+/// stretch that begins a word.
+fn pieceFace(options: Options, run: Run, text: []const u8, start: u32) Face {
+    var face = faceOf(options, run);
+    if (face.transform == .capitalize and start > 0 and !std.ascii.isWhitespace(text[start - 1])) face.transform = .none;
+    return face;
+}
+
+/// Changes the case of `text` where it lies. Only letters whose other case takes
+/// as many bytes: ASCII and Latin-1.
+fn recase(text: []u8, transform: Transform) void {
+    var i: usize = 0;
+    while (i < text.len) : (i += 1) {
+        const upper = transform == .uppercase or (transform == .capitalize and i == 0);
+        if (!upper and transform != .lowercase) continue;
+        const c = text[i];
+        if (c < 0x80) {
+            text[i] = if (upper) std.ascii.toUpper(c) else std.ascii.toLower(c);
+        } else if (c == 0xc3 and i + 1 < text.len) {
+            // U+00C0 to U+00FE, less the multiplication and division signs.
+            const d = text[i + 1];
+            if (upper and d >= 0xa0 and d <= 0xbe and d != 0xb7) text[i + 1] = d - 0x20;
+            if (!upper and d >= 0x80 and d <= 0x9e and d != 0x97) text[i + 1] = d + 0x20;
+            i += 1;
+        }
+    }
 }
 
 /// A book may ask for any size; keep it readable and on the page.
@@ -363,11 +396,12 @@ fn setFace(cr: *cairo.Context, face: Face) void {
 }
 
 /// `text` as a C string: tabs and other controls become spaces.
-fn cString(buf: *[max_piece + 5]u8, text: []const u8) [*:0]const u8 {
+fn cString(buf: *[max_piece + 5]u8, text: []const u8, transform: Transform) [*:0]const u8 {
     var n = @min(text.len, max_piece + 4);
     // Not in the middle of a character.
     while (n < text.len and n > 0 and text[n] & 0xc0 == 0x80) n -= 1;
     for (text[0..n], 0..) |c, i| buf[i] = if (c < 0x20) ' ' else c;
+    recase(buf[0..n], transform);
     buf[n] = 0;
     return @ptrCast(buf);
 }
@@ -376,7 +410,7 @@ fn measure(cr: *cairo.Context, face: Face, text: []const u8) f64 {
     setFace(cr, face);
     var buf: [max_piece + 5]u8 = undefined;
     var extents: cairo.TextExtents = undefined;
-    cr.textExtents(cString(&buf, text), &extents);
+    cr.textExtents(cString(&buf, text, face.transform), &extents);
     return extents.x_advance;
 }
 
@@ -387,7 +421,7 @@ fn showAt(cr: *cairo.Context, face: Face, text: []const u8, x: f64, baseline: f6
     defer cr.restore();
     cr.translate(x, baseline);
     cr.moveTo(0, 0);
-    cr.showText(cString(&buf, text));
+    cr.showText(cString(&buf, text, face.transform));
     cr.newPath();
 }
 
@@ -599,10 +633,12 @@ const Builder = struct {
         const whole = b.tokens.items[i];
         var parts: std.ArrayList(Token) = .empty;
         defer parts.deinit(b.gpa);
+        var plain = face;
+        if (plain.transform == .capitalize) plain.transform = .none;
         var at = whole.start;
         while (at < whole.end) {
             const next = at + charLength(b.blocks.text, at, whole.end);
-            try parts.append(b.gpa, .{ .start = at, .end = next, .run = whole.run, .kind = .word, .may_break = true, .w = measure(b.cr, face, b.blocks.text[at..next]) });
+            try parts.append(b.gpa, .{ .start = at, .end = next, .run = whole.run, .kind = .word, .may_break = true, .w = measure(b.cr, if (at == whole.start) face else plain, b.blocks.text[at..next]) });
             at = next;
         }
         try b.tokens.replaceRange(b.a, i, 1, parts.items);
@@ -710,7 +746,7 @@ const Builder = struct {
                     var width: f64 = 0;
                     while (j < b.tokens.items.len and b.tokens.items[j].kind == .word) {
                         const u = &b.tokens.items[j];
-                        u.w = measure(b.cr, faceOf(b.options, block.runs[u.run]), b.blocks.text[u.start..u.end]);
+                        u.w = measure(b.cr, pieceFace(b.options, block.runs[u.run], b.blocks.text, u.start), b.blocks.text[u.start..u.end]);
                         width += u.w;
                         j += 1;
                         if (u.may_break) break;
@@ -731,7 +767,7 @@ const Builder = struct {
                             k -= 1;
                             const u = b.tokens.items[k];
                             if (u.end - u.start > charLength(b.blocks.text, u.start, u.end)) {
-                                try b.split(k, faceOf(b.options, block.runs[u.run]));
+                                try b.split(k, pieceFace(b.options, block.runs[u.run], b.blocks.text, u.start));
                                 cut = true;
                             }
                         }
@@ -836,6 +872,7 @@ const Builder = struct {
     fn all(b: *Builder) Oom!void {
         const most = (b.bottom() - b.options.margin) / 2;
         for (b.blocks.blocks, 0..) |block, i| {
+            if (block.note) |n| if (b.blocks.notes[n].hidden) continue;
             if (block.style.break_before == .page) try b.newPage();
             b.gap = @max(b.gap, std.math.clamp(b.length(block.style.margin_top), 0, most));
             // A heading is not left at the foot of a page: with less than
@@ -908,7 +945,7 @@ const TestDoc = struct {
             const runs = try a.dupe(Run, &.{.{ .start = start, .end = end, .bold = false, .italic = false, .code = false, .font_size = 1, .font_family = "", .color = null, .link = spec.link }});
             block.* = .{ .kind = spec.kind, .start = start, .end = end, .level = 0, .ordinal = null, .quote_depth = 0, .continued = false, .style = spec.style, .image = null, .runs = runs };
         }
-        return .{ .blocks = .{ .arena = arena, .text = text.items, .blocks = list, .anchors = &.{} } };
+        return .{ .blocks = .{ .arena = arena, .text = text.items, .blocks = list, .anchors = &.{}, .notes = &.{} } };
     }
 
     fn lay(d: *TestDoc, cr: *cairo.Context, options: Options) !Layout {
@@ -978,6 +1015,34 @@ test "an empty document is one blank page, and a page too small still holds the 
     var on_pages: usize = 0;
     for (tiny.pages) |p| on_pages += p.count;
     try testing.expectEqual(tiny.items.len, on_pages);
+}
+
+test "case is changed in place" {
+    var up = "\xc3\xa9cole \xc3\xb7 x".*;
+    recase(&up, .uppercase);
+    try testing.expectEqualStrings("\xc3\x89COLE \xc3\xb7 X", &up);
+    recase(&up, .lowercase);
+    try testing.expectEqualStrings("\xc3\xa9cole \xc3\xb7 x", &up);
+    recase(&up, .capitalize);
+    try testing.expectEqualStrings("\xc3\x89cole \xc3\xb7 x", &up);
+}
+
+test "a hidden note is left off the pages" {
+    const surface = cairo.Surface.imageCreate(.argb32, 200, 200);
+    defer surface.destroy();
+    const cr = cairo.Context.create(surface);
+    defer cr.destroy();
+    var doc = try TestDoc.init(&.{ .{ .text = "body" }, .{ .text = "note" } });
+    defer doc.blocks.deinit();
+    const a = doc.blocks.arena.allocator();
+    const list = try a.dupe(Block, doc.blocks.blocks);
+    list[1].note = 0;
+    doc.blocks.blocks = list;
+    doc.blocks.notes = try a.dupe(ebook.blocks.Note, &.{.{ .id = "n", .kind = .footnote, .first = 1, .end = 2, .hidden = true }});
+    var l = try doc.lay(cr, .{ .width = 200, .height = 200 });
+    defer l.deinit();
+    try testing.expectEqual(@as(usize, 1), l.pieces.len);
+    try testing.expectEqual(@as(u32, 0), l.pieces[0].block);
 }
 
 test "a progressive JPEG is decoded" {

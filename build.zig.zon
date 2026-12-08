@@ -1,7 +1,7 @@
 .{
     .name = .pdfrender,
     .fingerprint = 0x8ff3382c53e1a34e,
-    .version = "0.3.0-rc.1",
+    .version = "0.3.0-rc.2",
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
         // The same release that dkde pins, so that a program has one copy.
@@ -25,8 +25,8 @@
         },
         // ebook-zig, for the ebookrender module only (-Debook=true).
         .ebook = .{
-            .url = "https://github.com/BearzRobotics/ebook-zig/releases/download/v0.1.0-rc.2/ebook-0.1.0-rc.2.tar.gz",
-            .hash = "ebook-0.1.0-rc.2-aK2GCY8AGgBYrmzeKgg25mmmiFwq9JQBg9lwVR-uS8nI",
+            .url = "https://github.com/BearzRobotics/ebook-zig/releases/download/v0.1.0-rc.3/ebook-0.1.0-rc.3.tar.gz",
+            .hash = "ebook-0.1.0-rc.3-aK2GCXRDGgDXAB1h0nKP8925bN3_zLfXIok6aYX7sDTf",
             .lazy = true,
         },
     },
