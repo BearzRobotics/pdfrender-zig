@@ -191,6 +191,8 @@ const RFont = struct {
     italic: bool = false,
     symbolic: bool = false,
     composite: bool = false,
+    /// The glyph name of each code of a simple font, from the PDF's encoding.
+    names: ?*const [256]?[]const u8 = null,
     prog: ?Program = null,
     /// `/CIDToGIDMap` of a CIDFontType2 font, decoded once (null: identity).
     cid_to_gid: ?[]const u8 = null,
@@ -210,6 +212,7 @@ fn rfont(d: *Draw, f: *const pdf.font.Font) *RFont {
     if (has(base, "courier") != null or has(base, "mono") != null or has(base, "consolas") != null) r.family = .mono;
     r.symbolic = f.isSymbolic();
     r.composite = f.isComposite();
+    r.names = &f.names;
     loadProgram(d, r, f);
     if (f.cid_to_gid) |st| r.cid_to_gid = doc.doc.streamData(st) catch null;
     doc.fonts.put(a, f, r) catch {};
@@ -278,11 +281,14 @@ fn glyphFor(r: *const RFont, prog: Program, g: display.Glyph) ?u16 {
             .t1 => return null,
         }
     }
-    var cp: u32 = 0;
-    if (g.text.len > 0) {
-        if (std.unicode.utf8Decode(g.text[0 .. std.unicode.utf8ByteSequenceLength(g.text[0]) catch 1])) |v| cp = v else |_| {}
-    }
     const code = g.code;
+    // The name the PDF gives the code decides, in a font whose glyphs have names.
+    if (r.names) |names| if (code < 256) if (names[code]) |name| switch (prog) {
+        .tt => {},
+        .cff => |c| if (c.glyphForName(name)) |x| return x,
+        .t1 => |t| if (t.by_name.get(name)) |x| return x,
+    };
+    const cp = codePointOf(g.text);
     switch (prog) {
         .tt => |tt| {
             if (r.symbolic or cp == 0) {
@@ -315,6 +321,21 @@ fn glyphFor(r: *const RFont, prog: Program, g: display.Glyph) ?u16 {
         },
     }
     return null;
+}
+
+/// The one character a glyph stands for, or 0. A ligature's text is several
+/// letters: it has a code point of its own or none, and is never its first
+/// letter (which drew "fi" as "f").
+fn codePointOf(text: []const u8) u32 {
+    if (text.len == 0) return 0;
+    const n = std.unicode.utf8ByteSequenceLength(text[0]) catch return 0;
+    if (n > text.len) return 0;
+    if (n == text.len) return std.unicode.utf8Decode(text) catch 0;
+    const ligatures = [_]struct { []const u8, u32 }{
+        .{ "ff", 0xFB00 }, .{ "fi", 0xFB01 }, .{ "fl", 0xFB02 }, .{ "ffi", 0xFB03 }, .{ "ffl", 0xFB04 }, .{ "st", 0xFB06 },
+    };
+    for (ligatures) |l| if (std.mem.eql(u8, text, l[0])) return l[1];
+    return 0;
 }
 
 /// Receives a glyph outline and draws it into cairo's current path.
@@ -1800,6 +1821,30 @@ test {
     _ = @import("diag.zig");
     _ = @import("cff.zig");
     _ = @import("type1.zig");
+}
+
+test "a ligature is drawn with its own glyph, not its first letter" {
+    const a = std.testing.allocator;
+    var t: type1.Font = .{};
+    defer t.by_name.deinit(a);
+    defer t.unicode.deinit(a);
+    try t.by_name.put(a, "f", 1);
+    try t.by_name.put(a, "fi", 2);
+    try t.unicode.put(a, 'f', 1);
+    try t.unicode.put(a, 0xFB01, 2);
+    t.encoding[3] = 2;
+    var names: [256]?[]const u8 = @splat(null);
+    names[2] = "fi";
+    const g: display.Glyph = .{ .code = 2, .cid = 2, .x = 0, .advance = 0.5, .text = "fi" };
+    // By name, then (with no name) by the ligature's code point.
+    try std.testing.expectEqual(@as(?u16, 2), glyphFor(&.{ .names = &names }, .{ .t1 = t }, g));
+    try std.testing.expectEqual(@as(?u16, 2), glyphFor(&.{}, .{ .t1 = t }, g));
+    // Several letters with no code point of their own: the font's encoding, or nothing.
+    var other = g;
+    other.text = "Th";
+    try std.testing.expectEqual(@as(?u16, null), glyphFor(&.{}, .{ .t1 = t }, other));
+    other.code = 3;
+    try std.testing.expectEqual(@as(?u16, 2), glyphFor(&.{}, .{ .t1 = t }, other));
 }
 
 test "a device or a folder is not read as a file" {

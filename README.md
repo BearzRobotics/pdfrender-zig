@@ -6,7 +6,7 @@ says. No cairo, GLib or GTK: paths are rasterized with z2d. LGPL-2.1-or-later wi
 Started as a copy of [dkde](https://github.com/BearzRobotics/dkde)'s PDF renderer. Needs Zig 0.17.1.
 
 ```sh
-zig fetch --save=pdfrender https://github.com/BearzRobotics/pdfrender-zig/releases/download/v0.3.0-rc.3/pdfrender-0.3.0-rc.3.tar.gz
+zig fetch --save=pdfrender https://github.com/BearzRobotics/pdfrender-zig/releases/download/v0.3.0-rc.4/pdfrender-0.3.0-rc.4.tar.gz
 ```
 
 A program that also imports pdf-zig itself should pin the same pdf-zig release as
@@ -90,7 +90,7 @@ read here). Liberation Sans, Serif and Mono are the usual choice on Linux.
 ## Ebooks (0.3.0 release candidate)
 
 ```sh
-zig fetch --save=pdfrender https://github.com/BearzRobotics/pdfrender-zig/releases/download/v0.3.0-rc.3/pdfrender-0.3.0-rc.3.tar.gz
+zig fetch --save=pdfrender https://github.com/BearzRobotics/pdfrender-zig/releases/download/v0.3.0-rc.4/pdfrender-0.3.0-rc.4.tar.gz
 ```
 
 The `ebookrender` module lays out and draws what [ebook-zig](https://github.com/BearzRobotics/ebook-zig)

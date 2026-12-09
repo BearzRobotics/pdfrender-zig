@@ -159,6 +159,7 @@ pub const Font = struct {
     /// The font's own character code to glyph id table.
     encoding: [256]u16 = @splat(0),
     unicode: std.AutoHashMapUnmanaged(u32, u16) = .empty,
+    by_name: std.StringHashMapUnmanaged(u16) = .empty,
     cid: std.AutoHashMapUnmanaged(u32, u16) = .empty,
 
     /// `a` must outlive the font (the renderer passes its page arena).
@@ -306,6 +307,8 @@ pub const Font = struct {
         var gid: u16 = 0;
         while (gid < f.num_glyphs) : (gid += 1) {
             const name = f.glyphName(gid) orelse continue;
+            const named = try f.by_name.getOrPut(a, name);
+            if (!named.found_existing) named.value_ptr.* = gid;
             const cp = nameToUnicode(name) orelse continue;
             const r = try f.unicode.getOrPut(a, cp);
             if (!r.found_existing) r.value_ptr.* = gid;
@@ -372,6 +375,10 @@ pub const Font = struct {
     }
 
     // ---- lookup --------------------------------------------------------------------------------
+
+    pub fn glyphForName(f: *const Font, name: []const u8) ?u16 {
+        return f.by_name.get(name);
+    }
 
     pub fn glyphForUnicode(f: *const Font, cp: u32) ?u16 {
         return f.unicode.get(cp);

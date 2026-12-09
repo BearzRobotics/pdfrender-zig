@@ -1,7 +1,7 @@
 .{
     .name = .pdfrender,
     .fingerprint = 0x8ff3382c53e1a34e,
-    .version = "0.3.0-rc.3",
+    .version = "0.3.0-rc.4",
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
         // The same release that dkde pins, so that a program has one copy.
