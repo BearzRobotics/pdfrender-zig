@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.1-or-later WITH OCaml-LGPL-linking-exception
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! `zig build test` runs the tests. See README.md for how to use the modules.
 
 const std = @import("std");

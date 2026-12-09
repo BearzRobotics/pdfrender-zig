@@ -1,7 +1,7 @@
 # pdfrender-zig
 
 Draws PDF pages into a pixel buffer. [pdf-zig](https://github.com/BearzRobotics/pdf-zig) reads the file; this draws what it
-says. No cairo, GLib or GTK: paths are rasterized with z2d. LGPL-2.1-or-later with a static linking exception (see Licence).
+says. No cairo, GLib or GTK: paths are rasterized with z2d. LGPL-2.1-or-later with the Simple Library Usage exception (see Licence).
 
 Started as a copy of [dkde](https://github.com/BearzRobotics/dkde)'s PDF renderer. Needs Zig 0.17.1.
 
@@ -128,9 +128,11 @@ render.linkSystemLibrary("cairo", .{});
 
 ## Licence
 
-This package's own code is LGPL-2.1-or-later with a linking exception (`LICENSE`): a program may
-link it statically and be distributed under its own terms. Releases up to 0.3.0-rc.1 were
-GPL-2.0-or-later.
+This package's own code is LGPL-2.1-or-later with the Simple Library Usage exception (`LICENSE`):
+a program may link it statically and be distributed under its own terms, provided each copy says
+prominently that pdfrender-zig is used, and any copyright notices the program shows include
+"Copyright (c) 2026 the pdfrender-zig authors". 0.3.0-rc.2 had a plain linking exception; releases
+up to 0.3.0-rc.1 were GPL-2.0-or-later.
 
 The exception covers this package only. What a program links with it keeps its own terms:
 

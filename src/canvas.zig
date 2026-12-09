@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.1-or-later WITH OCaml-LGPL-linking-exception
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! The part of cairo that render.zig uses, without cairo: for the Windows PDF
 //! viewer. The names and meanings are cairo's, so the renderer is the same
 //! code on both systems; build.zig decides which of the two it gets.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.1-or-later WITH OCaml-LGPL-linking-exception
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Reads TrueType fonts (the `FontFile2` streams embedded in PDFs, and
 //! OpenType files with TrueType outlines): the cmap, glyph outlines
 //! (simple and composite) and advance widths. Pure, and safe on bad input:

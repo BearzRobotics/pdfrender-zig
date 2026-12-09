@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.1-or-later WITH OCaml-LGPL-linking-exception
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Type 1 fonts (PDF /FontFile): the PostScript font program with its
 //! eexec-encrypted private section, the encrypted charstrings and subroutines,
 //! and the Type 1 charstring interpreter. Same shape as cff.zig: the bytes are

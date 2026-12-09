@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.1-or-later WITH OCaml-LGPL-linking-exception
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Draws a PDF page with cairo from the display list that pdf-zig builds
 //! (https://github.com/BearzRobotics/pdf-zig): pdf-zig reads the file and interprets the content
 //! streams; this file only draws what it is told.
