@@ -1806,14 +1806,16 @@ test "a JPEG image is decoded, and an image that cannot be decoded is counted" {
 
 test "a JPEG in a calibrated space is converted" {
     const a = std.testing.allocator;
-    var tiny_jpeg: [134]u8 = undefined;
-    try std.base64.standard.Decoder.decode(&tiny_jpeg, tiny_jpeg_b64);
+    // A whole 8x8 gray picture: `tiny_jpeg_b64` is refused by the usual decoder and
+    // left to the fallback, which neither converts it nor reads it the same way twice.
+    var gray_jpeg: [331]u8 = undefined;
+    try std.base64.standard.Decoder.decode(&gray_jpeg, "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAIBAQEBAQIBAQECAgICAgQDAgICAgUEBAMEBgUGBgYFBgYGBwkIBgcJBwYGCAsICQoKCgoKBggLDAsKDAkKCgr/wAALCAAIAAgBAREA/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/9oACAEBAAA/ACv/2Q==");
     const bytes = try buildPdf(a,
         \\q 80 0 0 40 10 10 cm /Im1 Do Q
         \\q 80 0 0 40 100 10 cm /Im2 Do Q
     , "/XObject << /Im1 6 0 R /Im2 7 0 R >>", 0, &.{
-        .{ .dict = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /DCTDecode", .stream = &tiny_jpeg },
-        .{ .dict = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace [/CalGray << /WhitePoint [0.9505 1 1.089] /Gamma 1 >>] /BitsPerComponent 8 /Filter /DCTDecode", .stream = &tiny_jpeg },
+        .{ .dict = "/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /DCTDecode", .stream = &gray_jpeg },
+        .{ .dict = "/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace [/CalGray << /WhitePoint [0.9505 1 1.089] /Gamma 1 >>] /BitsPerComponent 8 /Filter /DCTDecode", .stream = &gray_jpeg },
     });
     defer a.free(bytes);
     var diag = Diag.init(a);
