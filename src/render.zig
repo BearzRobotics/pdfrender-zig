@@ -1239,20 +1239,37 @@ fn jpeg(a: std.mem.Allocator, data: []const u8) imgcodec.Error!imgcodec.Decoded 
     return .{ .width = w, .height = h, .rgba = try a.dupe(u8, raw[0 .. w * h * 4]) };
 }
 
+/// A decoded JPEG whose colour space is calibrated or an ICC profile.
+fn profiled(d: *Draw, a: std.mem.Allocator, im: display.Image, dec: imgcodec.Decoded) ?pdf.image.Pixels {
+    const n: u8 = if (im.space.components() == 1) 1 else 3;
+    const count = @as(usize, dec.width) * dec.height;
+    const samples = a.alloc(u8, count * n) catch return null;
+    for (0..count) |i| @memcpy(samples[i * n ..][0..n], dec.rgba[i * 4 ..][0..n]);
+    return pdf.image.fromSamples(&d.doc.doc, a, im, samples, @intCast(dec.width), @intCast(dec.height), n) catch {
+        d.diag.note("image-failed", "");
+        return null;
+    };
+}
+
 /// Pixels for a stream that needs a codec: JPEG through dkde's codec (stb_image
 /// for what it refuses), the rest is marked with a pale box.
 fn codecPixels(d: *Draw, a: std.mem.Allocator, cr: *cairo.Context, im: display.Image, k: pdf.image.Codec) ?pdf.image.Pixels {
     const doc = &d.doc.doc;
     const name = k.name;
     if (std.mem.eql(u8, name, "DCTDecode")) {
-        if (im.space != .cmyk) {
+        // Four samples a pixel, whether DeviceCMYK or a profile for it.
+        const four = im.space.components() == 4;
+        if (!four) {
             if (jpeg(a, k.data)) |dec| {
+                // A calibrated space or a profile has to see the samples: hand
+                // them to the library, which also applies /Decode and masks.
+                if (im.space == .icc) return profiled(d, a, im, dec);
                 const base: pdf.image.Pixels = .{ .width = @intCast(dec.width), .height = @intCast(dec.height), .rgba = dec.rgba };
                 return pdf.image.withMasks(doc, a, im.stream.dict, base) catch base;
             } else |_| {}
         }
         d.diag.note("jpeg-fallback-stb", "");
-        if (im.space == .cmyk) {
+        if (four) {
             // A CMYK JPEG: take the four components raw and let the PDF's /Decode and colour space apply.
             var cx: c_int = 0;
             var cy: c_int = 0;
@@ -1785,6 +1802,30 @@ test "a JPEG image is decoded, and an image that cannot be decoded is counted" {
     const nolib = diag.counts.get("image-jbig2-nolib") orelse 0;
     const bad = diag.counts.get("image-failed") orelse 0;
     try std.testing.expectEqual(@as(u32, 1), failed + nolib + bad);
+}
+
+test "a JPEG in a calibrated space is converted" {
+    const a = std.testing.allocator;
+    var tiny_jpeg: [134]u8 = undefined;
+    try std.base64.standard.Decoder.decode(&tiny_jpeg, tiny_jpeg_b64);
+    const bytes = try buildPdf(a,
+        \\q 80 0 0 40 10 10 cm /Im1 Do Q
+        \\q 80 0 0 40 100 10 cm /Im2 Do Q
+    , "/XObject << /Im1 6 0 R /Im2 7 0 R >>", 0, &.{
+        .{ .dict = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /DCTDecode", .stream = &tiny_jpeg },
+        .{ .dict = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace [/CalGray << /WhitePoint [0.9505 1 1.089] /Gamma 1 >>] /BitsPerComponent 8 /Filter /DCTDecode", .stream = &tiny_jpeg },
+    });
+    defer a.free(bytes);
+    var diag = Diag.init(a);
+    diag.verbose = false;
+    defer diag.deinit();
+    const surface = try renderTest(a, bytes, &diag, 400, 200);
+    defer surface.destroy();
+    // The same sample, taken as linear light, comes out lighter on the screen.
+    const plain = pixel(surface, 100, 140)[0];
+    const calibrated = pixel(surface, 280, 140)[0];
+    try std.testing.expect(plain > 20 and plain < 235);
+    try std.testing.expect(calibrated > plain + 20);
 }
 
 test "an object with no usable matrix is skipped, and the rest of the page is drawn" {

@@ -395,14 +395,25 @@ fn setFace(cr: *cairo.Context, face: Face) void {
     cr.setFontSize(face.size);
 }
 
-/// `text` as a C string: tabs and other controls become spaces.
+/// `text` as a C string: tabs and other controls become spaces, and soft hyphens
+/// go (no word is broken at one, so none shows).
 fn cString(buf: *[max_piece + 5]u8, text: []const u8, transform: Transform) [*:0]const u8 {
     var n = @min(text.len, max_piece + 4);
     // Not in the middle of a character.
     while (n < text.len and n > 0 and text[n] & 0xc0 == 0x80) n -= 1;
-    for (text[0..n], 0..) |c, i| buf[i] = if (c < 0x20) ' ' else c;
-    recase(buf[0..n], transform);
-    buf[n] = 0;
+    var len: usize = 0;
+    var i: usize = 0;
+    while (i < n) : (i += 1) {
+        const c = text[i];
+        if (c == 0xc2 and i + 1 < n and text[i + 1] == 0xad) {
+            i += 1;
+            continue;
+        }
+        buf[len] = if (c < 0x20) ' ' else c;
+        len += 1;
+    }
+    recase(buf[0..len], transform);
+    buf[len] = 0;
     return @ptrCast(buf);
 }
 
@@ -554,6 +565,7 @@ const Builder = struct {
         const x: f64 = switch (v) {
             .em => |e| e * b.options.font_size,
             .percent => |p| p / 100 * b.contentWidth(),
+            .mixed => |m| m.percent / 100 * b.contentWidth() + m.em * b.options.font_size,
         };
         return if (std.math.isFinite(x)) x else 0;
     }
@@ -1015,6 +1027,13 @@ test "an empty document is one blank page, and a page too small still holds the 
     var on_pages: usize = 0;
     for (tiny.pages) |p| on_pages += p.count;
     try testing.expectEqual(tiny.items.len, on_pages);
+}
+
+test "a soft hyphen is not shown" {
+    var buf: [max_piece + 5]u8 = undefined;
+    try testing.expectEqualStrings("Hyphenated words", std.mem.span(cString(&buf, "Hy\u{ad}phen\u{ad}at\u{ad}ed words", .none)));
+    // Other characters that start with the same byte stay.
+    try testing.expectEqualStrings("a\u{a0}b\u{ab}", std.mem.span(cString(&buf, "a\u{a0}b\u{ab}", .none)));
 }
 
 test "case is changed in place" {

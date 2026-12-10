@@ -1,13 +1,13 @@
 .{
     .name = .pdfrender,
     .fingerprint = 0x8ff3382c53e1a34e,
-    .version = "0.3.0-rc.4",
+    .version = "0.3.0-rc.5",
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
         // The same release that dkde pins, so that a program has one copy.
         .pdf = .{
-            .url = "https://github.com/BearzRobotics/pdf-zig/releases/download/v0.12.0/pdf-0.12.0.tar.gz",
-            .hash = "pdf-0.12.0-H1tZ4ua6RwBoY74pknnR9sah8Lt7W-JTawtmubxkB_i3",
+            .url = "https://github.com/BearzRobotics/pdf-zig/releases/download/v0.13.0/pdf-0.13.0.tar.gz",
+            .hash = "pdf-0.13.0-H1tZ4llVTQBqbV0M7MyrMcW1AUsu6IXZ8RRQIrQBXLd6",
         },
         // z2d (MPL-2.0): rasterizes paths.
         .z2d = .{
@@ -25,8 +25,8 @@
         },
         // ebook-zig, for the ebookrender module only (-Debook=true).
         .ebook = .{
-            .url = "https://github.com/BearzRobotics/ebook-zig/releases/download/v0.1.0-rc.5/ebook-0.1.0-rc.5.tar.gz",
-            .hash = "ebook-0.1.0-rc.5-aK2GCf8vGwCdK-Hfy6yVUev_GaNg_RMIsjvTW0Y0pA2Q",
+            .url = "https://github.com/BearzRobotics/ebook-zig/releases/download/v0.1.0-rc.7/ebook-0.1.0-rc.7.tar.gz",
+            .hash = "ebook-0.1.0-rc.7-aK2GCTO_NACl-r13pcgeI187R-Ha0H5AZWyJIdzPAXHP",
             .lazy = true,
         },
     },
