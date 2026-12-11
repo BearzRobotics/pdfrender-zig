@@ -11,10 +11,13 @@
 //! Positions are byte offsets into `Blocks.text`, so a place in the book stays
 //! put when the page size or type size changes.
 //!
-//! Limits: text runs left to right, one font for a run (the reader's serif,
-//! sans or fixed face: a book's own fonts are not used), no kerning, shaping or
-//! hyphenation, and table cells are only spaced apart. SVG pictures show their
-//! description. Upper and lower casing reaches the ASCII and Latin-1 letters.
+//! Hebrew and Arabic lines are put in right-to-left order. The letters inside a
+//! word, and fonts that have them, are the business of `Options.shaper`: without
+//! one the canvas's own text calls are used, which do neither.
+//!
+//! Limits: one font for a run (the reader's serif, sans or fixed face: a book's
+//! own fonts are not used), no hyphenation, and table cells are only spaced
+//! apart. SVG pictures show their description. Upper and lower casing reaches the ASCII and Latin-1 letters.
 //!
 //! Notes the book hides are left off the pages: show one when its `noteref`
 //! link is followed (`Blocks.note`).
@@ -28,6 +31,7 @@ const ebook = @import("ebook");
 const cairo = @import("canvas");
 const imgcodec = @import("imgcodec");
 const stb = @import("stb");
+const bidi = @import("bidi.zig");
 
 pub const Blocks = ebook.blocks.Blocks;
 pub const Block = ebook.blocks.Block;
@@ -56,6 +60,18 @@ pub const Options = struct {
     /// Pixels the screen has for each unit of the page: pictures are kept no
     /// sharper than that needs.
     pixel_scale: f64 = 2,
+    /// Draws and measures text outside Latin, Greek and Cyrillic, which needs
+    /// shaping or a fallback font. It must outlive the layout.
+    shaper: ?*const Shaper = null,
+};
+
+/// A text engine of the caller's (Pango, say) for the scripts that need one.
+pub const Shaper = struct {
+    context: ?*anyopaque = null,
+    /// How far `text` moves along in `face`.
+    measure: *const fn (context: ?*anyopaque, cr: *cairo.Context, face: Face, text: [*:0]const u8) f64,
+    /// `text` with its baseline starting at the origin, in the current source.
+    show: *const fn (context: ?*anyopaque, cr: *cairo.Context, face: Face, text: [*:0]const u8) void,
 };
 
 pub const Rect = struct { x: f64, y: f64, w: f64, h: f64 };
@@ -68,10 +84,10 @@ const max_kept_pixels = 8 * 1000 * 1000;
 /// A stretch measured and drawn in one call.
 const max_piece = 240;
 
-const Face = struct { mono: bool, sans: bool, bold: bool, italic: bool, size: f64, transform: Transform = .none };
+pub const Face = struct { mono: bool, sans: bool, bold: bool, italic: bool, size: f64, transform: Transform = .none, shaper: ?*const Shaper = null };
 
 /// A stretch of text on a line.
-const Piece = struct { x: f64, w: f64, start: u32, end: u32, block: u32, run: u32 };
+const Piece = struct { x: f64, w: f64, start: u32, end: u32, block: u32, run: u32, rtl: bool = false };
 
 /// A picture's own size, from its header.
 const Size = struct { w: u32, h: u32 };
@@ -159,7 +175,7 @@ pub const Layout = struct {
                     var right = piece.x + piece.w;
                     if (i + 1 < line.count) {
                         const next = l.pieces[line.first + i + 1];
-                        if (next.block == piece.block and next.run == piece.run) right = next.x;
+                        if (next.block == piece.block and next.run == piece.run and next.x > piece.x) right = next.x;
                     }
                     cr.rectangle(piece.x, line.baseline + face.size * 0.12, right - piece.x, @max(1, face.size / 16));
                     cr.fill();
@@ -285,22 +301,33 @@ pub const Layout = struct {
         }
         const item = best orelse return null;
         const line = item.what.line;
-        for (l.pieces[line.first..][0..line.count]) |piece| {
-            if (x >= piece.x + piece.w) continue;
-            if (x <= piece.x) return piece.start;
-            const face = pieceFace(l.options, l.blocks.blocks[piece.block].runs[piece.run], l.blocks.text, piece.start);
-            var at = piece.start;
-            var left = piece.x;
-            while (at < piece.end) {
-                const next = at + charLength(l.blocks.text, at, piece.end);
-                const right = piece.x + measure(cr, face, l.blocks.text[piece.start..next]);
-                if (x < (left + right) / 2) return at;
-                left = right;
-                at = next;
+        const pieces = l.pieces[line.first..][0..line.count];
+        if (pieces.len == 0) return line.end;
+        // The piece under the point, or the nearest: they need not run left to right.
+        var piece = pieces[0];
+        var away = std.math.inf(f64);
+        for (pieces) |p| {
+            const d = if (x < p.x) p.x - x else @max(0, x - (p.x + p.w));
+            if (d < away) {
+                away = d;
+                piece = p;
             }
-            return piece.end;
         }
-        return line.end;
+        // How far into the piece, from the side it is read from.
+        const along = if (piece.rtl) piece.x + piece.w - x else x - piece.x;
+        if (along <= 0) return piece.start;
+        if (along >= piece.w) return piece.end;
+        const face = pieceFace(l.options, l.blocks.blocks[piece.block].runs[piece.run], l.blocks.text, piece.start);
+        var at = piece.start;
+        var before: f64 = 0;
+        while (at < piece.end) {
+            const next = at + charLength(l.blocks.text, at, piece.end);
+            const through = measure(cr, face, l.blocks.text[piece.start..next]);
+            if (along < (before + through) / 2) return at;
+            before = through;
+            at = next;
+        }
+        return piece.end;
     }
 
     /// The boxes covering `text[start..end]` on a page, one per line, for a
@@ -310,19 +337,19 @@ pub const Layout = struct {
         for (l.itemsOf(page)) |item| {
             if (item.what != .line) continue;
             const line = item.what.line;
-            var from: ?f64 = null;
-            var to: f64 = 0;
+            var from: f64 = std.math.inf(f64);
+            var to: f64 = -std.math.inf(f64);
             for (l.pieces[line.first..][0..line.count]) |piece| {
                 if (piece.end <= start or piece.start >= end) continue;
                 const face = pieceFace(l.options, l.blocks.blocks[piece.block].runs[piece.run], l.blocks.text, piece.start);
-                const a = if (start > piece.start) piece.x + measure(cr, face, l.blocks.text[piece.start..start]) else piece.x;
-                const b = if (end < piece.end) piece.x + measure(cr, face, l.blocks.text[piece.start..end]) else piece.x + piece.w;
-                if (from == null) from = a;
-                to = b;
+                const a = if (start > piece.start) measure(cr, face, l.blocks.text[piece.start..start]) else 0;
+                const b = if (end < piece.end) measure(cr, face, l.blocks.text[piece.start..end]) else piece.w;
+                from = @min(from, if (piece.rtl) piece.x + piece.w - b else piece.x + a);
+                to = @max(to, if (piece.rtl) piece.x + piece.w - a else piece.x + b);
             }
-            const a = from orelse continue;
+            if (to < from) continue;
             if (n == out.len) break;
-            out[n] = .{ .x = a, .y = item.y, .w = to - a, .h = item.h };
+            out[n] = .{ .x = from, .y = item.y, .w = to - from, .h = item.h };
             n += 1;
         }
         return n;
@@ -353,7 +380,7 @@ fn faceOf(options: Options, run: Run) Face {
         false
     else
         options.family == .sans;
-    return .{ .mono = mono, .sans = sans, .bold = run.bold, .italic = run.italic, .size = options.font_size * emSize(run.font_size), .transform = run.transform };
+    return .{ .mono = mono, .sans = sans, .bold = run.bold, .italic = run.italic, .size = options.font_size * emSize(run.font_size), .transform = run.transform, .shaper = options.shaper };
 }
 
 /// The face of a stretch that begins at `start`: `capitalize` is only for a
@@ -417,22 +444,40 @@ fn cString(buf: *[max_piece + 5]u8, text: []const u8, transform: Transform) [*:0
     return @ptrCast(buf);
 }
 
+/// The caller's shaper, for text that has anything past the Latin, Greek and
+/// Cyrillic letters and the general punctuation.
+fn shaperFor(face: Face, text: []const u8) ?*const Shaper {
+    const shaper = face.shaper orelse return null;
+    var it = (std.unicode.Utf8View.init(text) catch return null).iterator();
+    while (it.nextCodepoint()) |cp| {
+        if ((cp >= 0x0590 and cp < 0x1e00) or cp >= 0x2c00) return shaper;
+    }
+    return null;
+}
+
 fn measure(cr: *cairo.Context, face: Face, text: []const u8) f64 {
-    setFace(cr, face);
     var buf: [max_piece + 5]u8 = undefined;
+    const z = cString(&buf, text, face.transform);
+    if (shaperFor(face, text)) |shaper| return shaper.measure(shaper.context, cr, face, z);
+    setFace(cr, face);
     var extents: cairo.TextExtents = undefined;
-    cr.textExtents(cString(&buf, text, face.transform), &extents);
+    cr.textExtents(z, &extents);
     return extents.x_advance;
 }
 
 fn showAt(cr: *cairo.Context, face: Face, text: []const u8, x: f64, baseline: f64) void {
-    setFace(cr, face);
     var buf: [max_piece + 5]u8 = undefined;
+    const z = cString(&buf, text, face.transform);
     cr.save();
     defer cr.restore();
     cr.translate(x, baseline);
     cr.moveTo(0, 0);
-    cr.showText(cString(&buf, text, face.transform));
+    if (shaperFor(face, text)) |shaper| {
+        shaper.show(shaper.context, cr, face, z);
+    } else {
+        setFace(cr, face);
+        cr.showText(z);
+    }
     cr.newPath();
 }
 
@@ -665,7 +710,40 @@ const Builder = struct {
         end: u32,
     };
 
-    const Shape = struct { left: f64, width: f64, block: u32, align_: ebook.style.Align, pre: bool };
+    const Shape = struct { left: f64, width: f64, block: u32, align_: ebook.style.Align, pre: bool, rtl: bool };
+
+    /// Moves right-to-left words (and numbers among them) to where they are read.
+    /// The pieces stay in the book's order; only their places change.
+    fn reorder(b: *Builder, pieces: []Piece, rtl: bool, indent: f64) void {
+        const n = pieces.len;
+        if (n == 0 or n > bidi.max_words) return;
+        var kinds: [bidi.max_words]bidi.Kind = undefined;
+        var any = rtl;
+        for (pieces, 0..) |*p, i| {
+            kinds[i] = bidi.kindOf(b.blocks.text[p.start..p.end]);
+            p.rtl = kinds[i] == .rtl or (rtl and kinds[i] == .neutral);
+            any = any or p.rtl;
+        }
+        if (!any) return;
+        var gaps: [bidi.max_words]f64 = undefined;
+        var space: f64 = 0;
+        for (0..n - 1) |i| {
+            gaps[i] = @max(0, pieces[i + 1].x - (pieces[i].x + pieces[i].w));
+            space = @max(space, gaps[i]);
+        }
+        var shown: [bidi.max_words]u16 = undefined;
+        bidi.order(kinds[0..n], rtl, shown[0..n]);
+        // A right-to-left line leaves its indent at the right.
+        var x: f64 = if (rtl) 0 else indent;
+        for (shown[0..n], 0..) |at, k| {
+            pieces[at].x = x;
+            x += pieces[at].w;
+            if (k + 1 == n) break;
+            const next = shown[k + 1];
+            const low = @min(at, next);
+            x += if (@max(at, next) - low == 1) gaps[low] else space;
+        }
+    }
 
     /// Ends a line: aligns its pieces and places it.
     fn finish(b: *Builder, line: *Line, shape: Shape, indent: f64, wrapped: bool, block_size: f64) Oom!void {
@@ -694,8 +772,14 @@ const Builder = struct {
                     }
                 }
             },
-            .start, .left => {},
+            .left => {},
+            .start => if (shape.rtl) {
+                shift = spare;
+            },
         }
+        // A last or unstretched justified line of a right-to-left paragraph ends at the right.
+        if (shape.rtl and shape.align_ == .justify) shift = @max(0, shape.width - used);
+        b.reorder(pieces, shape.rtl, indent);
         for (pieces) |*p| p.x += shape.left + shift;
 
         const size = if (line.size > 0) line.size else block_size;
@@ -720,6 +804,14 @@ const Builder = struct {
             .block = index,
             .align_ = block.style.text_align,
             .pre = pre,
+            .rtl = blk: {
+                for (block.runs) |run| if (run.direction == .rtl) break :blk true;
+                // A paragraph that says nothing reads the way its first letter does.
+                const text = b.blocks.text;
+                const from = @min(block.start, text.len);
+                const to = @min(text.len, from + 256);
+                break :blk bidi.kindOf(text[from..charBoundary(text, to)]) == .rtl;
+            },
         };
         const block_size = b.options.font_size * emSize(block.style.font_size);
         try b.tokenize(block);
@@ -807,7 +899,8 @@ const Builder = struct {
             const first = b.items.items[first_item];
             const face: Face = .{ .mono = false, .sans = b.options.family == .sans, .bold = false, .italic = false, .size = block_size };
             const marker: Item = .{ .y = first.y, .h = first.h, .start = first.start, .what = .{ .marker = .{
-                .x = shape.left - block_size * 0.4,
+                // `x` is where the marker ends.
+                .x = if (shape.rtl) shape.left + shape.width + block_size * 1.2 else shape.left - block_size * 0.4,
                 .baseline = first.what.line.baseline,
                 .face = face,
                 .ordinal = block.ordinal,
@@ -1029,6 +1122,40 @@ test "an empty document is one blank page, and a page too small still holds the 
     try testing.expectEqual(tiny.items.len, on_pages);
 }
 
+test "a Hebrew line starts at the right and selects from the right" {
+    const surface = cairo.Surface.imageCreate(.argb32, 400, 100);
+    defer surface.destroy();
+    const cr = cairo.Context.create(surface);
+    defer cr.destroy();
+    // A stand-in shaper: ten units a byte, so that widths are known.
+    const Fake = struct {
+        fn measure(_: ?*anyopaque, _: *cairo.Context, _: Face, text: [*:0]const u8) f64 {
+            return 10 * @as(f64, @floatFromInt(std.mem.len(text)));
+        }
+        fn show(_: ?*anyopaque, _: *cairo.Context, _: Face, _: [*:0]const u8) void {}
+    };
+    const shaper: Shaper = .{ .measure = Fake.measure, .show = Fake.show };
+    // Two words of two letters (four bytes each).
+    var doc = try TestDoc.init(&.{.{ .text = "\u{5d0}\u{5d1} \u{5d2}\u{5d3}" }});
+    defer doc.blocks.deinit();
+    var l = try doc.lay(cr, .{ .width = 400, .height = 100, .margin = 10, .shaper = &shaper });
+    defer l.deinit();
+    try testing.expectEqual(2, l.pieces.len);
+    const first = l.pieces[0];
+    const second = l.pieces[1];
+    try testing.expect(first.rtl and second.rtl);
+    try testing.expectApproxEqAbs(390, first.x + first.w, 0.01);
+    try testing.expect(second.x + second.w <= first.x);
+    // The right edge of the first word is its start.
+    const y = l.items[0].y + 1;
+    try testing.expectEqual(first.start, l.offsetAt(cr, 0, first.x + first.w - 1, y).?);
+    try testing.expectEqual(first.end, l.offsetAt(cr, 0, first.x + 1, y).?);
+    var boxes: [2]Rect = undefined;
+    try testing.expectEqual(1, l.rects(cr, 0, first.start, second.end, &boxes));
+    try testing.expectApproxEqAbs(second.x, boxes[0].x, 0.01);
+    try testing.expectApproxEqAbs(390, boxes[0].x + boxes[0].w, 0.01);
+}
+
 test "a soft hyphen is not shown" {
     var buf: [max_piece + 5]u8 = undefined;
     try testing.expectEqualStrings("Hyphenated words", std.mem.span(cString(&buf, "Hy\u{ad}phen\u{ad}at\u{ad}ed words", .none)));
@@ -1097,4 +1224,8 @@ test "a book's picture is sized at layout and decoded when drawn" {
     try testing.expectEqual(@as(u32, 100), l.kept.items[0].w);
     try testing.expectEqual(@as(u32, 0xff), l.kept.items[0].pixels[0] >> 24);
     try testing.expect((l.kept.items[0].pixels[0] >> 16) & 255 > 200);
+}
+
+test {
+    _ = bidi;
 }

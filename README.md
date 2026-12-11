@@ -116,7 +116,9 @@ Pictures are decoded when a page is drawn, so `draw` takes the layout by pointer
 a time. A page can also say what is under a point (`linkAt`, `offsetAt`), where to highlight a range
 (`rects`) and which page holds a position (`pageOf`). Positions are byte offsets into
 `blocks.text`, so they survive a change of page or type size. `src/ebook.zig` says what is not
-done: no right-to-left text, shaping, hyphenation, book fonts or real tables. Notes the book
+done: no hyphenation, book fonts or real tables. Hebrew and Arabic lines run right to left;
+shaping their letters and finding a font that has them is up to a `Shaper` the program gives in
+`Options.shaper` (HarfBuzz, say). Without one the canvas's own text calls are used. Notes the book
 hides are left off the pages; `blocks.note` finds one when its link is followed.
 
 ## Using cairo instead
