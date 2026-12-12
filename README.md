@@ -6,7 +6,7 @@ says. No cairo, GLib or GTK: paths are rasterized with z2d. LGPL-2.1-or-later wi
 Started as a copy of [dkde](https://github.com/BearzRobotics/dkde)'s PDF renderer. Needs Zig 0.17.1.
 
 ```sh
-zig fetch --save=pdfrender https://github.com/BearzRobotics/pdfrender-zig/releases/download/v0.3.0-rc.8/pdfrender-0.3.0-rc.8.tar.gz
+zig fetch --save=pdfrender https://github.com/BearzRobotics/pdfrender-zig/releases/download/v0.3.0-rc.9/pdfrender-0.3.0-rc.9.tar.gz
 ```
 
 A program that also imports pdf-zig itself should pin the same pdf-zig release as
@@ -51,6 +51,8 @@ that draws them itself calls `renderPageWith(..., .{ .annotations = false })`.
 With pdf-zig 0.14.0 (0.3.0-rc.7) nothing in the drawing changes; it only moves to that release.
 
 With ebook-zig 0.1.0-rc.9 (0.3.0-rc.8) nothing in the drawing changes; it only moves to that release.
+
+`ebookrender` 0.3.0-rc.9 has `Options.fill_pictures`: pictures are scaled up as well as down to fill the page, for comics (a page is one picture). Off by default; nothing else changes.
 
 With pdf-zig 0.13.0 (0.3.0-rc.5) calibrated and ICC colours are converted as they say, and
 layers follow the document's rules for viewing.
@@ -97,7 +99,7 @@ read here). Liberation Sans, Serif and Mono are the usual choice on Linux.
 ## Ebooks (0.3.0 release candidate)
 
 ```sh
-zig fetch --save=pdfrender https://github.com/BearzRobotics/pdfrender-zig/releases/download/v0.3.0-rc.8/pdfrender-0.3.0-rc.8.tar.gz
+zig fetch --save=pdfrender https://github.com/BearzRobotics/pdfrender-zig/releases/download/v0.3.0-rc.9/pdfrender-0.3.0-rc.9.tar.gz
 ```
 
 The `ebookrender` module lays out and draws what [ebook-zig](https://github.com/BearzRobotics/ebook-zig)
